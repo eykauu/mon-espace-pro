@@ -37,6 +37,7 @@ body {
     radial-gradient(ellipse 45% 45% at 8% 100%, rgba(36, 52, 76, 0.25) 0%, transparent 70%);
   background-attachment: fixed;
 }
+body.no-scroll { overflow: hidden; }
 
 .hidden { display: none !important; }
 .mt-8 { margin-top: 8px; }
@@ -347,6 +348,104 @@ details > summary::-webkit-details-marker { display: none; }
 details > summary::before { content: "▸ "; display: inline-block; margin-right: 4px; }
 details[open] > summary::before { content: "▾ "; }
 
+/* --- TIROIRS DÉPLOYABLES (PLANNING & AGENDA) --- */
+details.drawer-box {
+  margin: 0 0 12px;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: rgba(12, 16, 23, 0.62);
+  overflow: hidden;
+  transition: border-color 0.16s, background 0.16s;
+}
+details.drawer-box:hover,
+details.drawer-box[open] {
+  border-color: rgba(240, 190, 149, 0.34);
+}
+details.drawer-box > summary.drawer-summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 16px;
+  color: var(--txt);
+  font-weight: 600;
+  user-select: none;
+}
+details.drawer-box > summary.drawer-summary::before { content: none; }
+details.drawer-box > summary.drawer-summary > span:first-child::before {
+  content: "▸";
+  display: inline-block;
+  margin-right: 9px;
+  color: var(--peach);
+}
+details.drawer-box[open] > summary.drawer-summary > span:first-child::before {
+  content: "▾";
+}
+.drawer-body {
+  padding: 14px 16px 16px;
+  border-top: 1px solid var(--border);
+}
+
+/* --- BLOC PLANNING & AGENDA (MODE AGRANDI & RÉDUIT SUR ACCUEIL) --- */
+.planning-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: rgba(5, 8, 13, 0.78);
+  backdrop-filter: blur(8px);
+}
+.planning-hub.expanded {
+  position: fixed;
+  inset: 22px;
+  z-index: 90;
+  margin: 0;
+  max-width: none;
+  overflow-y: auto;
+  background: rgba(17, 22, 31, 0.97);
+  border-color: rgba(240, 190, 149, 0.35);
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.75);
+}
+.planning-hub.expanded .cal-cell {
+  min-height: 120px;
+  padding: 12px;
+}
+.plan-canvas-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: center;
+  overflow-x: auto;
+  padding: 4px 0;
+}
+.plan-page-canvas {
+  width: 100%;
+  max-width: none;
+  height: auto;
+  flex-shrink: 0;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: #fff;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+}
+#planViewer .preview-pdf {
+  height: 520px;
+}
+#planViewer.collapsed .panel-head {
+  margin-bottom: 0 !important;
+}
+
+.cal-selected-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px 16px;
+  border-radius: 16px;
+  border: 1px solid rgba(240, 190, 149, 0.3);
+  background: rgba(240, 190, 149, 0.08);
+}
+
 /* --- HERO ACCUEIL --- */
 .newhero {
   position: relative;
@@ -478,28 +577,7 @@ details[open] > summary::before { content: "▾ "; }
 }
 .annual-meta strong { display: block; margin-top: 4px; font-size: 19px; font-variant-numeric: tabular-nums; }
 
-/* --- PLANNING DE LA SEMAINE & RECHERCHE --- */
-.week-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 10px; }
-.daycell {
-  min-height: 94px;
-  padding: 13px 12px;
-  border-radius: 16px;
-  border: 1px solid var(--border);
-  background: rgba(14, 18, 25, 0.65);
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: space-between;
-  text-align: left;
-}
-.daycell:hover { border-color: rgba(240, 190, 149, 0.45); background: rgba(255, 255, 255, 0.05); }
-.daycell b { font-size: 13.5px; }
-.daycell small { font-size: 12px; margin-top: 8px; }
-.daycell.work {
-  border-color: rgba(240, 190, 149, 0.45);
-  background: rgba(240, 190, 149, 0.11);
-}
-.daycell.work small { color: var(--peach); }
+/* --- RECHERCHE INLINE --- */
 .inline-form { display: flex; gap: 10px; }
 
 /* --- BARRES D'ONGLETS --- */
@@ -571,6 +649,15 @@ details[open] > summary::before { content: "▾ "; }
   justify-content: space-between;
   width: 100%;
   font-variant-numeric: tabular-nums;
+}
+.cal-wk {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--peach);
+  background: var(--peach-soft);
+  padding: 1px 6px;
+  border-radius: 999px;
+  letter-spacing: 0.04em;
 }
 .cal-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--peach); display: inline-block; margin-top: 4px; }
 .cal-badge {
@@ -707,14 +794,13 @@ footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: c
   .sidebar-kicker { display: none; }
   .sidebar button { width: auto; white-space: nowrap; padding: 10px 15px; min-height: 40px; }
   .grid-3 { grid-template-columns: 1fr; }
-  .week-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .planning-hub.expanded { inset: 10px; }
 }
 @media (max-width: 680px) {
   .topbar { padding: 0 14px; }
   .brand-title { font-size: 15px; }
   .grid-4, .grid-5, .grid-2, .pick28, .shift-picks, .annual-meta, .details27 { grid-template-columns: 1fr; }
   .pay-tabs { grid-template-columns: 1fr 1fr; }
-  .week-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .cal-cell { min-height: 68px; padding: 6px; }
   .cal-badge { font-size: 10px; padding: 2px 4px; }
   input, select, textarea { font-size: 16px; }

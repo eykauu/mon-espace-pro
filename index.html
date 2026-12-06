@@ -102,10 +102,6 @@
           <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m3 10 9-7 9 7v10H5V10M9 20v-7h6v7"/></svg>
           Accueil
         </button>
-        <button type="button" data-page="planning">
-          <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 2v6m10-6v6M3 10h18M7 14h2m3 0h2m3 0h1M7 17h2m3 0h2"/></svg>
-          Planning
-        </button>
         <button type="button" data-page="times">
           <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>
           Pointages
@@ -144,7 +140,6 @@
             </p>
             <div class="hero-actions">
               <button type="button" class="primary" data-go="times">＋ Nouveau pointage</button>
-              <button type="button" data-go="planning">Voir mon planning</button>
               <button type="button" data-go="docs">Ouvrir ma bible technique</button>
             </div>
           </div>
@@ -194,6 +189,137 @@
                 <b>Chantier de la semaine</b>
                 <div class="stat-value" id="dashSite">—</div>
                 <small id="dashSiteNote">Selon les pointages</small>
+              </div>
+            </div>
+          </div>
+
+          <!-- BLOC UNIFIÉ : PLANNING & AGENDA -->
+          <div id="planningBackdrop" class="planning-backdrop hidden"></div>
+          <div id="homePlanningCard" class="card planning-hub">
+            <div class="panel-head">
+              <div>
+                <div class="hero-kicker">ESPACE COMMUN & CALENDRIER</div>
+                <h2 style="margin-top:4px;">Planning & Agenda</h2>
+              </div>
+              <button type="button" id="closeExpandPlanningBtn" class="hidden" onclick="toggleExpandPlanning(false)">⤡ Réduire</button>
+            </div>
+
+            <div class="pay-tabs cols-2" role="tablist" aria-label="Rubriques planning et agenda">
+              <button type="button" id="tab-plan-company" class="active" onclick="planTab('company')">Planning entreprise (PDF)</button>
+              <button type="button" id="tab-plan-agenda" onclick="planTab('agenda')">Agenda personnalisé</button>
+            </div>
+
+            <!-- Onglet 1 : Planning entreprise (commun) -->
+            <div id="panel-plan-company">
+              <div id="planViewer" class="result hidden" style="margin-top:0;">
+                <div class="panel-head" style="margin-bottom:12px;">
+                  <div>
+                    <div id="planViewerKicker" class="hero-kicker">DERNIER PLANNING PUBLIÉ</div>
+                    <h3 id="planViewerTitle" style="margin:2px 0 0;">Aperçu du planning</h3>
+                  </div>
+                  <div class="actions">
+                    <button type="button" id="planZoomOutBtn" onclick="setPlanZoom(-25)" aria-label="Zoom arrière">−</button>
+                    <button type="button" id="planZoomResetBtn" onclick="resetPlanZoom()" title="Réinitialiser le zoom">100 %</button>
+                    <button type="button" id="planZoomInBtn" onclick="setPlanZoom(25)" aria-label="Zoom avant">＋</button>
+                    <button type="button" id="toggleCollapsePlanBtn" onclick="toggleCollapsePlanViewer()">▾ Réduire</button>
+                  </div>
+                </div>
+                <div id="planViewerContent"></div>
+              </div>
+
+              <details id="planImportCard" class="drawer-box hidden mt-12">
+                <summary class="drawer-summary">
+                  <span>＋ Publier un planning</span>
+                  <span class="tag peach">Admin</span>
+                </summary>
+                <div class="drawer-body">
+                  <form id="planForm">
+                    <div class="row">
+                      <div class="field" style="max-width:210px;"><label>Semaine concernée (lundi)</label><input type="date" id="planWeek" required></div>
+                      <div class="field" style="max-width:190px;"><label>Numéro de semaine</label><input id="planWeekNum" readonly style="color:var(--peach);font-weight:700;"></div>
+                      <div class="field"><label>Fichier PDF du planning</label><input type="file" id="planFile" accept="application/pdf,.pdf" required></div>
+                      <button type="submit" id="addPlanBtn" class="primary">Publier le planning</button>
+                    </div>
+                    <p id="planStatus" class="muted mt-8" style="margin-bottom:0;"></p>
+                  </form>
+                </div>
+              </details>
+
+              <p id="planMemberNotice" class="muted hidden" style="margin:10px 0 12px;font-size:13px;">Les plannings hebdomadaires publiés par les administrateurs apparaissent automatiquement ci-dessous.</p>
+
+              <div class="panel-head mt-12" style="margin-bottom:10px;">
+                <h3 style="margin:0;">Plannings publiés (<span id="planCountBadge">0</span>)</h3>
+                <button type="button" id="refreshPlansBtn">Actualiser</button>
+              </div>
+              <div id="planPdfList"></div>
+            </div>
+
+            <!-- Onglet 2 : Agenda personnalisé -->
+            <div id="panel-plan-agenda" class="hidden">
+              <div class="panel-head" style="margin-bottom:12px;">
+                <h3 id="calLabel" style="margin:0;font-size:19px;text-transform:capitalize;">—</h3>
+                <div class="actions">
+                  <button type="button" id="calPrev" aria-label="Période précédente">‹</button>
+                  <button type="button" id="calToday">Aujourd'hui</button>
+                  <button type="button" id="calWeekToggle" onclick="toggleCalWeekView()">Semaine en cours</button>
+                  <button type="button" id="calNext" aria-label="Période suivante">›</button>
+                  <button type="button" class="primary" onclick="exportAgendaIcs()">Exporter (.ics)</button>
+                </div>
+              </div>
+
+              <div class="cal-weekdays">
+                <div>Lun</div><div>Mar</div><div>Mer</div><div>Jeu</div><div>Ven</div><div>Sam</div><div>Dim</div>
+              </div>
+              <div id="calGrid" class="cal-grid"></div>
+
+              <div id="calSelectedBar" class="cal-selected-bar mt-12">
+                <div>
+                  <small class="muted">Jour sélectionné</small>
+                  <strong id="calSelectedLabel" style="display:block;text-transform:capitalize;">—</strong>
+                </div>
+                <div class="actions">
+                  <button type="button" id="calPointBtn" class="primary" onclick="pointSelectedCalDate()">＋ Pointer cette date</button>
+                </div>
+              </div>
+
+              <div id="calMonthSummary" class="result mt-12"></div>
+
+              <details id="agendaDrawer" class="drawer-box mt-12">
+                <summary class="drawer-summary">
+                  <span>＋ Ajouter un événement</span>
+                  <small class="muted" id="agendaDrawerDateHint"></small>
+                </summary>
+                <div class="drawer-body">
+                  <form id="agendaForm">
+                    <div class="row">
+                      <div class="field" style="max-width:190px;"><label>Date</label><input type="date" id="agDate" required></div>
+                      <div class="field"><label>Titre</label><input id="agTitle" required placeholder="Ex. Nuit Troyes, Formation, RDV..."></div>
+                      <div class="field" style="max-width:190px;">
+                        <label>Catégorie</label>
+                        <select id="agCat">
+                          <option value="jour">Chantier Jour</option>
+                          <option value="nuit">Chantier Nuit</option>
+                          <option value="repos">Repos</option>
+                          <option value="conge">Congé / RTT</option>
+                          <option value="formation">Formation</option>
+                          <option value="perso">Personnel</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div class="row mt-12">
+                      <div class="field" style="max-width:160px;"><label>Début</label><input type="time" id="agStart"></div>
+                      <div class="field" style="max-width:160px;"><label>Fin</label><input type="time" id="agEnd"></div>
+                      <div class="field"><label>Chantier / Lieu</label><input id="agSite" placeholder="Facultatif"></div>
+                      <div class="field"><label>Note</label><input id="agNote" placeholder="Facultatif"></div>
+                      <button type="submit" class="primary">Ajouter à l'agenda</button>
+                    </div>
+                  </form>
+                </div>
+              </details>
+
+              <div class="mt-16">
+                <h3>Événements du mois</h3>
+                <div id="agendaList"></div>
               </div>
             </div>
           </div>
@@ -280,140 +406,6 @@
               </details>
             </div>
           </div>
-
-          <div class="dashboard-panel">
-            <div class="panel-head">
-              <h2>
-                <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 2v6m10-6v6M3 10h18M7 14h2m3 0h2m3 0h1M7 17h2m3 0h2"/></svg>
-                Planning de la semaine
-              </h2>
-              <div class="actions">
-                <button type="button" id="prevWeek" aria-label="Semaine précédente">‹</button>
-                <span id="weekLabel" class="muted" style="font-size:13px;"></span>
-                <button type="button" id="nextWeek" aria-label="Semaine suivante">›</button>
-              </div>
-            </div>
-            <div id="weekGrid" class="week-grid"></div>
-          </div>
-        </section>
-
-        <!-- ================= PAGE : PLANNING & AGENDA ================= -->
-        <section id="planning" class="page hidden">
-          <div class="section-title">
-            <h2>Planning & Agenda</h2>
-            <span class="tag peach">Espace commun synchronisé</span>
-          </div>
-
-          <div class="pay-tabs cols-2" role="tablist" aria-label="Rubriques planning">
-            <button type="button" id="tab-plan-company" class="active" onclick="planTab('company')">Planning entreprise (PDF)</button>
-            <button type="button" id="tab-plan-agenda" onclick="planTab('agenda')">Agenda personnalisé</button>
-          </div>
-
-          <!-- Sous-onglet : Planning entreprise (commun) -->
-          <div id="panel-plan-company">
-            <div id="planImportCard" class="card hidden">
-              <div class="panel-head" style="margin-bottom:10px;">
-                <div>
-                  <div class="hero-kicker">PUBLICATION ADMINISTRATEUR</div>
-                  <h2 style="margin:6px 0 0;">Publier un planning pour toute l'équipe</h2>
-                </div>
-                <span class="tag peach">Admin</span>
-              </div>
-              <form id="planForm">
-                <div class="row">
-                  <div class="field" style="max-width:210px;"><label>Semaine concernée (lundi)</label><input type="date" id="planWeek" required></div>
-                  <div class="field" style="max-width:190px;"><label>Numéro de semaine</label><input id="planWeekNum" readonly style="color:var(--peach);font-weight:700;"></div>
-                  <div class="field"><label>Fichier PDF du planning</label><input type="file" id="planFile" accept="application/pdf,.pdf" required></div>
-                  <button type="submit" id="addPlanBtn" class="primary">Publier le planning</button>
-                </div>
-                <p id="planStatus" class="muted mt-8" style="margin-bottom:0;"></p>
-              </form>
-            </div>
-
-            <div id="planMemberNotice" class="card hidden">
-              <div class="hero-kicker">ESPACE COMMUN</div>
-              <p class="muted" style="margin:6px 0 0;">Les plannings hebdomadaires publiés par les administrateurs apparaissent automatiquement ci-dessous.</p>
-            </div>
-
-            <div id="planViewer" class="card hidden">
-              <div class="panel-head">
-                <div>
-                  <h3 id="planViewerTitle" style="margin:0;">Aperçu du planning</h3>
-                </div>
-                <div class="actions">
-                  <button type="button" id="openPlanTabBtn" class="primary">Ouvrir en grand ↗</button>
-                  <button type="button" id="closePlanViewerBtn">Fermer</button>
-                </div>
-              </div>
-              <div id="planViewerContent"></div>
-            </div>
-
-            <div class="card">
-              <div class="panel-head">
-                <h3 style="margin:0;">Plannings publiés (<span id="planCountBadge">0</span>)</h3>
-                <button type="button" id="refreshPlansBtn">Actualiser</button>
-              </div>
-              <div id="planPdfList"></div>
-            </div>
-          </div>
-
-          <!-- Sous-onglet : Agenda personnalisé -->
-          <div id="panel-plan-agenda" class="hidden">
-            <div class="card">
-              <div class="panel-head">
-                <div>
-                  <div class="hero-kicker">MON CALENDRIER</div>
-                  <h2 id="calLabel" style="margin-top:4px;text-transform:capitalize;">—</h2>
-                </div>
-                <div class="actions">
-                  <button type="button" id="calPrev" aria-label="Mois précédent">‹</button>
-                  <button type="button" id="calToday">Aujourd'hui</button>
-                  <button type="button" id="calNext" aria-label="Mois suivant">›</button>
-                  <button type="button" class="primary" onclick="exportAgendaIcs()">Exporter (.ics)</button>
-                </div>
-              </div>
-
-              <div class="cal-weekdays">
-                <div>Lun</div><div>Mar</div><div>Mer</div><div>Jeu</div><div>Ven</div><div>Sam</div><div>Dim</div>
-              </div>
-              <div id="calGrid" class="cal-grid"></div>
-              <div id="calMonthSummary" class="result mt-12"></div>
-              <p class="muted mt-12" style="margin-bottom:0;font-size:12.5px;">Clique sur un jour pour pré-remplir la date ci-dessous. Les badges <b>GD</b>, <b>Repas</b>, postes et absences issus de tes pointages s'affichent directement sur chaque jour.</p>
-            </div>
-
-            <div class="card">
-              <h3>Ajouter un événement à mon agenda</h3>
-              <form id="agendaForm">
-                <div class="row">
-                  <div class="field" style="max-width:190px;"><label>Date</label><input type="date" id="agDate" required></div>
-                  <div class="field"><label>Titre</label><input id="agTitle" required placeholder="Ex. Nuit Troyes, Formation, RDV..."></div>
-                  <div class="field" style="max-width:190px;">
-                    <label>Catégorie</label>
-                    <select id="agCat">
-                      <option value="jour">Chantier Jour</option>
-                      <option value="nuit">Chantier Nuit</option>
-                      <option value="repos">Repos</option>
-                      <option value="conge">Congé / RTT</option>
-                      <option value="formation">Formation</option>
-                      <option value="perso">Personnel</option>
-                    </select>
-                  </div>
-                </div>
-                <div class="row mt-12">
-                  <div class="field" style="max-width:160px;"><label>Début</label><input type="time" id="agStart"></div>
-                  <div class="field" style="max-width:160px;"><label>Fin</label><input type="time" id="agEnd"></div>
-                  <div class="field"><label>Chantier / Lieu</label><input id="agSite" placeholder="Facultatif"></div>
-                  <div class="field"><label>Note</label><input id="agNote" placeholder="Facultatif"></div>
-                  <button type="submit" class="primary">Ajouter à l'agenda</button>
-                </div>
-              </form>
-            </div>
-
-            <div class="card">
-              <h3>Événements du mois</h3>
-              <div id="agendaList"></div>
-            </div>
-          </div>
         </section>
 
         <!-- ================= PAGE : POINTAGES ================= -->
@@ -450,16 +442,19 @@
               </div>
 
               <div id="nightHours" class="row mt-16">
-                <div class="field"><label>Début payé</label><input type="time" id="tStart" value="22:00"></div>
-                <div class="field"><label>Fin payée</label><input type="time" id="tEnd" value="06:00"></div>
+                <div class="field"><label>Début payé</label><input type="time" id="tStart"></div>
+                <div class="field"><label>Fin payée</label><input type="time" id="tEnd"></div>
               </div>
 
               <div id="dayHours" class="hidden mt-16">
+                <div class="actions" style="margin-bottom:10px;">
+                  <button type="button" onclick="fillClassicDay()">☀ Journée classique (08:00–12:00 / 13:00–17:00)</button>
+                </div>
                 <div class="row">
-                  <div class="field"><label>Matin · début</label><input type="time" id="amStart" value="07:30"></div>
-                  <div class="field"><label>Matin · fin</label><input type="time" id="amEnd" value="12:00"></div>
-                  <div class="field"><label>Après-midi · début</label><input type="time" id="pmStart" value="13:00"></div>
-                  <div class="field"><label>Après-midi · fin</label><input type="time" id="pmEnd" value="16:30"></div>
+                  <div class="field"><label>Matin · début</label><input type="time" id="amStart"></div>
+                  <div class="field"><label>Matin · fin</label><input type="time" id="amEnd"></div>
+                  <div class="field"><label>Après-midi · début</label><input type="time" id="pmStart"></div>
+                  <div class="field"><label>Après-midi · fin</label><input type="time" id="pmEnd"></div>
                 </div>
               </div>
 
@@ -549,11 +544,10 @@
               <div class="result live-card mt-16">
                 <h3>Mes gains en direct</h3>
                 <div id="live22" aria-live="polite"></div>
-                <small class="muted">Net estimé à 75 % du brut. Majoration nuit payée sur le mois M ; déplacements (GD & repas) payés sur le mois M+1.</small>
               </div>
 
               <div class="time-total">
-                <div><small id="timePreviewLabel">Total des heures travaillées</small><strong id="timePreview">8 h</strong></div>
+                <div><small id="timePreviewLabel">Total des heures travaillées</small><strong id="timePreview">0 h</strong></div>
                 <button type="submit" class="primary">✓ Enregistrer mon pointage</button>
               </div>
             </form>
@@ -625,7 +619,11 @@
                 <div class="result" style="margin:0;"><small>Base brute M (après absences)</small><div class="metric" id="salaryBase">0 €</div></div>
                 <div class="result" style="margin:0;"><small>Majoration nuit (M)</small><div class="metric" id="salaryNight">0 €</div></div>
                 <div class="result" style="margin:0;"><small>Trajets · potentiel (M-1)</small><div class="metric" id="salaryRoute">0 €</div></div>
-                <div class="result" style="margin:0;"><small>Frais versés (acquis M-1)</small><div class="metric peach" id="salaryNext">0 €</div></div>
+                <div class="result" style="margin:0;">
+                  <small>Frais versés (acquis M-1)</small>
+                  <div class="metric peach" id="salaryNext">0 €</div>
+                  <small id="salaryNextDetail" class="muted" style="display:block;margin-top:2px;">0 GD · 0 R</small>
+                </div>
               </div>
               <div id="hoursBreakdown" class="mt-16"></div>
               <div id="v15PayDetail" class="result mt-16"></div>
@@ -672,29 +670,17 @@
             <div class="card">
               <div class="hero-kicker">ARCHIVES PERSONNELLES</div>
               <h2 style="margin:6px 0 8px;">Mes bulletins de salaire</h2>
-              <p class="muted" style="margin-top:0;">Ajoute tes PDF, puis consulte ou exporte tes bulletins à tout moment.</p>
+              <p class="muted" style="margin-top:0;">Ajoute tes bulletins PDF : le net payé (si vide), le cumul annuel et le taux horaire sont extraits automatiquement dès l'import.</p>
               <form id="payImport">
                 <div class="row">
                   <div class="field"><label>Mois du bulletin</label><input id="payMonth" type="month" required></div>
-                  <div class="field"><label>Net payé (€, facultatif)</label><input id="payNet" type="number" step="0.01" placeholder="Ex. 2450.00"></div>
+                  <div class="field"><label>Net payé (€, auto si vide)</label><input id="payNet" type="number" step="0.01" placeholder="Auto depuis le PDF"></div>
                   <div class="field"><label>Bulletin PDF</label><input id="payFile" type="file" accept="application/pdf,.pdf" required></div>
-                  <button type="submit" class="primary">Importer le bulletin</button>
+                  <button type="submit" id="payImportBtn" class="primary">Importer le bulletin</button>
                 </div>
+                <p id="payImportStatus" class="muted mt-8" style="margin-bottom:0;"></p>
               </form>
               <div id="payList" class="mt-16"></div>
-            </div>
-
-            <div class="card">
-              <h3>Lecture assistée du bulletin</h3>
-              <p class="muted" style="margin-top:0;">Copie le texte de ton PDF (Ctrl + A puis Ctrl + C) et colle-le ici pour extraire automatiquement tes lignes et ton cumul annuel.</p>
-              <textarea id="text17" rows="5" placeholder="Colle le texte du bulletin ici..."></textarea>
-              <div class="actions mt-12">
-                <button type="button" onclick="parse17()">Analyser le texte</button>
-              </div>
-              <div id="fields17" class="row mt-12"></div>
-              <div class="actions mt-16">
-                <button type="button" class="primary" onclick="apply17()">Valider les données vérifiées</button>
-              </div>
             </div>
           </div>
 
@@ -730,8 +716,8 @@
               <div id="cpPayments"></div>
               <form id="cpPayForm" class="mt-12">
                 <div class="row">
-                  <div class="field"><label>Date de paiement</label><input id="cpPayDate" type="date" required></div>
-                  <div class="field"><label>Net versé (€)</label><input id="cpPayNet" type="number" min="0" step="0.01" required></div>
+                  <div class="field"><label>Date de paiement</label><input type="date" id="cpPayDate" required></div>
+                  <div class="field"><label>Net versé (€)</label><input type="number" id="cpPayNet" min="0" step="0.01" required></div>
                   <button type="submit" class="primary">Ajouter le versement</button>
                 </div>
               </form>

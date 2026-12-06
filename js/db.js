@@ -168,6 +168,57 @@ async function saveSettingsToStorage(newSettings) {
   await userSettingsRef().set(newSettings);
 }
 
+function annualPeriodYearForDate(isoDateStr) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(isoDateStr || ''))) return null;
+  const y = Number(isoDateStr.slice(0, 4));
+  const m = Number(isoDateStr.slice(5, 7));
+  return m < 10 ? y - 1 : y;
+}
+
+async function saveAnnualCumulIfNewer(currentSettings, { base, date, source = 'pdf' }) {
+  const numBase = Number(base);
+  const periodYear = annualPeriodYearForDate(date);
+  if (!Number.isFinite(numBase) || numBase < 0 || periodYear === null) {
+    return { updated: false, reason: 'invalid', settings: currentSettings };
+  }
+
+  const periods = { ...(currentSettings.annualPeriods || {}) };
+  const existing = periods[periodYear];
+
+  // Verrouillage chronologique : un bulletin plus ancien n'écrase jamais un cumul plus récent
+  if (existing && existing.date && existing.date > date) {
+    return {
+      updated: false,
+      reason: 'older',
+      periodYear,
+      existing,
+      settings: currentSettings
+    };
+  }
+
+  const entry = {
+    base: Math.round(numBase * 100) / 100,
+    date,
+    source,
+    updatedAt: new Date().toISOString()
+  };
+  periods[periodYear] = entry;
+
+  const nextSettings = {
+    ...currentSettings,
+    annualPeriods: periods
+  };
+  await saveSettingsToStorage(nextSettings);
+
+  return {
+    updated: true,
+    reason: 'saved',
+    periodYear,
+    entry,
+    settings: nextSettings
+  };
+}
+
 /* =========================================
    OUTILS PDF / BASE64 (FIRESTORE CHUNKS)
    ========================================= */
