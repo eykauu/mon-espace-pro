@@ -1,0 +1,399 @@
+/* =========================================
+   COUCHE DONNÉES & FICHIERS (100 % FIRESTORE)
+   ========================================= */
+const firebaseConfig = {
+  apiKey: "AIzaSyAPneqFnm1-el3SB3FBjFFETYqLkJavsSE",
+  authDomain: "monespacepro-7d60b.firebaseapp.com",
+  projectId: "monespacepro-7d60b",
+  storageBucket: "monespacepro-7d60b.firebasestorage.app",
+  messagingSenderId: "633229817507",
+  appId: "1:633229817507:web:40774c49cbc84e7cb17116"
+};
+
+firebase.initializeApp(firebaseConfig);
+const auth = firebase.auth();
+const firestore = firebase.firestore();
+
+const DEFAULT_SETTINGS = {
+  rate: 14.4884,
+  nightRate: 50,
+  gdRate: 84,
+  mealRate: 17,
+  annualTarget: 1607,
+  annualPeriods: {},
+  customTasks30: []
+};
+
+let currentUser = null;
+
+/* =========================================
+   PROFIL & RÔLES UTILISATEUR (users/{uid})
+   ========================================= */
+function userProfileRef(uid = currentUser.uid) {
+  return firestore.collection('users').doc(uid);
+}
+
+async function loadUserProfile() {
+  const ref = userProfileRef();
+  const snap = await ref.get();
+  if (snap.exists) {
+    const data = snap.data();
+    return {
+      uid: currentUser.uid,
+      email: currentUser.email || data.email || '',
+      role: data.role || 'user',
+      inviteCode: data.inviteCode || '',
+      createdAt: data.createdAt || null
+    };
+  }
+  const initialProfile = {
+    email: currentUser.email || '',
+    role: 'user',
+    createdAt: new Date().toISOString()
+  };
+  await ref.set(initialProfile);
+  return { uid: currentUser.uid, ...initialProfile };
+}
+
+async function createUserProfileWithInvite(uid, email, inviteCode) {
+  const profile = {
+    email: email || '',
+    role: 'user',
+    inviteCode: String(inviteCode || '').trim().toUpperCase(),
+    createdAt: new Date().toISOString()
+  };
+  await userProfileRef(uid).set(profile);
+  return { uid, ...profile };
+}
+
+/* =========================================
+   CODES & LIENS D'INVITATION (invites/{code})
+   ========================================= */
+function invitesRef() {
+  return firestore.collection('invites');
+}
+
+function generateInviteCode() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let part = '';
+  for (let i = 0; i < 6; i++) {
+    part += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+  return `MEP-${part}`;
+}
+
+async function createInvite(note = '') {
+  const code = generateInviteCode();
+  const payload = {
+    code,
+    note: String(note || '').trim().slice(0, 80),
+    used: false,
+    createdBy: currentUser.email || '',
+    createdByUid: currentUser.uid,
+    createdAt: new Date().toISOString()
+  };
+  await invitesRef().doc(code).set(payload);
+  return payload;
+}
+
+async function getInvites() {
+  const snap = await invitesRef().orderBy('createdAt', 'desc').get();
+  return snap.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
+}
+
+async function checkInviteCode(rawCode) {
+  const code = String(rawCode || '').trim().toUpperCase();
+  if (!code) return { valid: false, reason: "Saisis un code d'invitation." };
+  const snap = await invitesRef().doc(code).get();
+  if (!snap.exists) return { valid: false, reason: "Code d'invitation introuvable." };
+  const data = snap.data();
+  if (data.used) return { valid: false, reason: "Ce code d'invitation a déjà été utilisé." };
+  return { valid: true, code, invite: data };
+}
+
+async function consumeInviteCode(rawCode, uid, email) {
+  const code = String(rawCode || '').trim().toUpperCase();
+  await invitesRef().doc(code).update({
+    used: true,
+    usedBy: uid,
+    usedByEmail: email || '',
+    usedAt: new Date().toISOString()
+  });
+}
+
+async function deleteInvite(code) {
+  await invitesRef().doc(String(code)).delete();
+}
+
+/* =========================================
+   DONNÉES PRIVÉES UTILISATEUR
+   ========================================= */
+function userItemsRef() {
+  return firestore.collection('users').doc(currentUser.uid).collection('items');
+}
+
+function userSettingsRef() {
+  return firestore.collection('users').doc(currentUser.uid).collection('config').doc('settings');
+}
+
+async function getAllItems() {
+  const snap = await userItemsRef().get();
+  return snap.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
+}
+
+async function saveItem(item) {
+  const data = { ...item };
+  delete data.id;
+  const docRef = await userItemsRef().add(data);
+  return docRef.id;
+}
+
+async function updateItem(id, partial) {
+  const data = { ...partial };
+  delete data.id;
+  await userItemsRef().doc(String(id)).set(data, { merge: true });
+}
+
+async function deleteItem(id) {
+  await userItemsRef().doc(String(id)).delete();
+}
+
+async function loadSettings() {
+  const doc = await userSettingsRef().get();
+  if (doc.exists) return { ...DEFAULT_SETTINGS, ...doc.data() };
+  return { ...DEFAULT_SETTINGS };
+}
+
+async function saveSettingsToStorage(newSettings) {
+  await userSettingsRef().set(newSettings);
+}
+
+/* =========================================
+   OUTILS PDF / BASE64 (FIRESTORE CHUNKS)
+   ========================================= */
+const PDF_CHUNK_SIZE = 500000; // ~500 Ko par morceau (limite Firestore : 1 Mo)
+
+function fileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || '');
+      const idx = result.indexOf(',');
+      resolve(idx >= 0 ? result.slice(idx + 1) : result);
+    };
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
+function base64ToPdfFile(base64, fileName = 'document.pdf') {
+  const bin = atob(base64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return new File([bytes], fileName, { type: 'application/pdf' });
+}
+
+/* =========================================
+   ESPACE COMMUN : PLANNINGS (FIRESTORE CHUNKS)
+   ========================================= */
+function sharedPlanningsRef() {
+  return firestore.collection('shared_plannings');
+}
+
+async function getSharedPlannings() {
+  const snap = await sharedPlanningsRef().orderBy('weekStart', 'desc').get();
+  return snap.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
+}
+
+async function publishSharedPlanning({ weekStart, weekLabel, fileName, pages, file }) {
+  const base64 = await fileToBase64(file);
+  const chunks = [];
+  for (let i = 0; i < base64.length; i += PDF_CHUNK_SIZE) {
+    chunks.push(base64.slice(i, i + PDF_CHUNK_SIZE));
+  }
+
+  const payload = {
+    weekStart,
+    weekLabel,
+    fileName,
+    pages: Number(pages) || 0,
+    size: Number(file.size) || 0,
+    chunkCount: chunks.length,
+    publishedBy: currentUser.email || '',
+    publishedByUid: currentUser.uid,
+    createdAt: new Date().toISOString()
+  };
+
+  const docRef = await sharedPlanningsRef().add(payload);
+
+  for (let i = 0; i < chunks.length; i++) {
+    await docRef.collection('chunks').doc(String(i).padStart(4, '0')).set({
+      index: i,
+      data: chunks[i]
+    });
+  }
+
+  await saveLocalPdf(`shared_${docRef.id}`, file).catch(() => {});
+  return { id: docRef.id, ...payload };
+}
+
+async function getSharedPlanningFile(planId, fileName = 'planning.pdf') {
+  const cacheKey = `shared_${planId}`;
+  const cached = await getLocalPdf(cacheKey).catch(() => null);
+  if (cached) return cached;
+
+  const snap = await sharedPlanningsRef()
+    .doc(String(planId))
+    .collection('chunks')
+    .orderBy('index', 'asc')
+    .get();
+
+  if (snap.empty) return null;
+
+  const base64 = snap.docs.map((d) => d.data().data || '').join('');
+  const pdfFile = base64ToPdfFile(base64, fileName);
+  await saveLocalPdf(cacheKey, pdfFile).catch(() => {});
+  return pdfFile;
+}
+
+async function deleteSharedPlanning(plan) {
+  const docRef = sharedPlanningsRef().doc(String(plan.id));
+  const chunksSnap = await docRef.collection('chunks').get();
+  for (const chunkDoc of chunksSnap.docs) {
+    await chunkDoc.ref.delete();
+  }
+  await docRef.delete();
+  await deleteLocalPdf(`shared_${plan.id}`).catch(() => {});
+}
+
+/* =========================================
+   ESPACE COMMUN : BIBLE TECHNIQUE (FIRESTORE CHUNKS)
+   ========================================= */
+function sharedDocsRef() {
+  return firestore.collection('shared_docs');
+}
+
+async function getSharedDocs() {
+  const snap = await sharedDocsRef().orderBy('createdAt', 'desc').get();
+  return snap.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
+}
+
+async function publishSharedDoc({ type, ref, title, keys, text, pages, file }) {
+  let chunks = [];
+  if (file) {
+    const base64 = await fileToBase64(file);
+    for (let i = 0; i < base64.length; i += PDF_CHUNK_SIZE) {
+      chunks.push(base64.slice(i, i + PDF_CHUNK_SIZE));
+    }
+  }
+
+  const payload = {
+    type,
+    ref,
+    title,
+    keys: keys || '',
+    text: String(text || '').slice(0, 400000),
+    fileName: file ? file.name : '',
+    pages: Number(pages) || 0,
+    size: file ? (Number(file.size) || 0) : 0,
+    chunkCount: chunks.length,
+    hasPdf: Boolean(file),
+    publishedBy: currentUser.email || '',
+    publishedByUid: currentUser.uid,
+    createdAt: new Date().toISOString()
+  };
+
+  const docRef = await sharedDocsRef().add(payload);
+
+  for (let i = 0; i < chunks.length; i++) {
+    await docRef.collection('chunks').doc(String(i).padStart(4, '0')).set({
+      index: i,
+      data: chunks[i]
+    });
+  }
+
+  if (file) {
+    await saveLocalPdf(`shared_doc_${docRef.id}`, file).catch(() => {});
+  }
+  return { id: docRef.id, ...payload };
+}
+
+async function getSharedDocFile(docId, fileName = 'document.pdf') {
+  const cacheKey = `shared_doc_${docId}`;
+  const cached = await getLocalPdf(cacheKey).catch(() => null);
+  if (cached) return cached;
+
+  const snap = await sharedDocsRef()
+    .doc(String(docId))
+    .collection('chunks')
+    .orderBy('index', 'asc')
+    .get();
+
+  if (snap.empty) return null;
+
+  const base64 = snap.docs.map((d) => d.data().data || '').join('');
+  const pdfFile = base64ToPdfFile(base64, fileName);
+  await saveLocalPdf(cacheKey, pdfFile).catch(() => {});
+  return pdfFile;
+}
+
+async function deleteSharedDoc(doc) {
+  const docRef = sharedDocsRef().doc(String(doc.id));
+  const chunksSnap = await docRef.collection('chunks').get();
+  for (const chunkDoc of chunksSnap.docs) {
+    await chunkDoc.ref.delete();
+  }
+  await docRef.delete();
+  await deleteLocalPdf(`shared_doc_${doc.id}`).catch(() => {});
+}
+
+/* =========================================
+   STOCKAGE LOCAL DES FICHIERS PRIVÉS & CACHE (PDF / PHOTOS)
+   ========================================= */
+const PDF_DB_NAME = 'monEspaceProPdfs_v1';
+const PDF_STORE = 'pdfs';
+
+function openLocalPdfDB() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(PDF_DB_NAME, 1);
+    req.onupgradeneeded = () => {
+      if (!req.result.objectStoreNames.contains(PDF_STORE)) {
+        req.result.createObjectStore(PDF_STORE, { keyPath: 'id' });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function saveLocalPdf(docId, file) {
+  const db = await openLocalPdfDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(PDF_STORE, 'readwrite');
+    tx.objectStore(PDF_STORE).put({ id: String(docId), file, name: file.name });
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+async function getLocalPdf(docId) {
+  const db = await openLocalPdfDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(PDF_STORE, 'readonly');
+    const req = tx.objectStore(PDF_STORE).get(String(docId));
+    req.onsuccess = () => resolve(req.result ? req.result.file : null);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function deleteLocalPdf(docId) {
+  const db = await openLocalPdfDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(PDF_STORE, 'readwrite');
+    tx.objectStore(PDF_STORE).delete(String(docId));
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}

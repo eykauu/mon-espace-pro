@@ -1,0 +1,1079 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MON ESPACE PRO — Éclipse</title>
+  <link rel="stylesheet" href="css/style.css">
+  <!-- Firebase -->
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js" defer></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js" defer></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js" defer></script>
+  <!-- Lecteur PDF automatique (PDF.js) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" defer></script>
+  <script src="js/db.js" defer></script>
+  <script src="js/app.js" defer></script>
+</head>
+<body>
+
+  <!-- ÉCRAN DE CONNEXION & INSCRIPTION -->
+  <div id="authScreen" class="auth-screen">
+    <div class="auth-card">
+      <div class="brand" style="margin-bottom:20px;">
+        <span class="logo">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="14" rx="3"/><path d="M4 11h16M8 17l-2 4m10-4 2 4M8.5 14h.01M15.5 14h.01"/></svg>
+        </span>
+        <div>
+          <span class="brand-title">MON ESPACE <em>PRO</em></span>
+          <small class="brand-sub" id="authSub">CONNEXION</small>
+        </div>
+      </div>
+
+      <div class="pay-tabs cols-2" style="margin-bottom:18px;" role="tablist" aria-label="Mode d'accès">
+        <button type="button" id="tab-auth-login" class="active" onclick="authTab('login')">Connexion</button>
+        <button type="button" id="tab-auth-register" onclick="authTab('register')">Inscription</button>
+      </div>
+
+      <div id="panel-auth-login">
+        <form id="loginForm">
+          <div class="field">
+            <label for="loginEmail">Adresse e-mail</label>
+            <input type="email" id="loginEmail" required placeholder="ton.email@exemple.fr">
+          </div>
+          <div class="field mt-12">
+            <label for="loginPass">Mot de passe</label>
+            <input type="password" id="loginPass" required placeholder="••••••••">
+          </div>
+          <p id="loginError" class="muted" style="color:var(--danger-txt);min-height:20px;margin:10px 0;"></p>
+          <button type="submit" class="primary" style="width:100%;">Se connecter</button>
+        </form>
+      </div>
+
+      <div id="panel-auth-register" class="hidden">
+        <form id="registerForm">
+          <div class="field">
+            <label for="regCode">Code d'invitation</label>
+            <input type="text" id="regCode" required placeholder="MEP-XXXXXX" autocomplete="off" style="text-transform:uppercase;font-family:monospace;letter-spacing:0.08em;">
+          </div>
+          <div class="field mt-12">
+            <label for="regEmail">Adresse e-mail</label>
+            <input type="email" id="regEmail" required placeholder="ton.email@exemple.fr">
+          </div>
+          <div class="field mt-12">
+            <label for="regPass">Mot de passe (6 caractères min.)</label>
+            <input type="password" id="regPass" required minlength="6" placeholder="••••••••">
+          </div>
+          <div class="field mt-12">
+            <label for="regPassConfirm">Confirmer le mot de passe</label>
+            <input type="password" id="regPassConfirm" required minlength="6" placeholder="••••••••">
+          </div>
+          <p id="registerError" class="muted" style="color:var(--danger-txt);min-height:20px;margin:10px 0;"></p>
+          <button type="submit" id="registerBtn" class="primary" style="width:100%;">Créer mon compte</button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- APPLICATION PRINCIPALE -->
+  <div id="appShell" class="hidden">
+    <header class="topbar">
+      <div class="brand">
+        <span class="logo">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="14" rx="3"/><path d="M4 11h16M8 17l-2 4m10-4 2 4M8.5 14h.01M15.5 14h.01"/></svg>
+        </span>
+        <div>
+          <span class="brand-title">MON ESPACE <em>PRO</em></span>
+          <small class="brand-sub">CÂBLEUR FERROVIAIRE</small>
+        </div>
+      </div>
+      <div class="actions">
+        <button id="accountBtn" type="button" data-go="account">
+          <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>
+          Mon compte
+        </button>
+        <button id="logoutBtn" type="button" class="danger">Déconnexion</button>
+      </div>
+    </header>
+
+    <div class="layout">
+      <nav class="sidebar" id="nav">
+        <div class="sidebar-kicker">MON ESPACE DE<br>TRAVAIL</div>
+        <button type="button" class="active" data-page="home">
+          <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m3 10 9-7 9 7v10H5V10M9 20v-7h6v7"/></svg>
+          Accueil
+        </button>
+        <button type="button" data-page="planning">
+          <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 2v6m10-6v6M3 10h18M7 14h2m3 0h2m3 0h1M7 17h2m3 0h2"/></svg>
+          Planning
+        </button>
+        <button type="button" data-page="times">
+          <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>
+          Pointages
+        </button>
+        <button type="button" data-page="salary">
+          <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 4 16 4 16 0V6M4 12v6c0 4 16 4 16 0v-6"/></svg>
+          Salaire
+        </button>
+        <button type="button" data-page="docs">
+          <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h7l2 2 2-2h7v15h-7l-2 2-2-2H3zM12 7v15"/></svg>
+          Bible technique
+        </button>
+        <button type="button" data-page="admin">
+          <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>
+          Administratif
+        </button>
+        <button type="button" data-page="reports">
+          <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h7l2 3h9v10H3zM3 7V4h7l2 3h8v3"/></svg>
+          Rapports
+        </button>
+        <button type="button" data-page="settings">
+          <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2"/></svg>
+          Paramètres
+        </button>
+      </nav>
+
+      <main>
+        <!-- ================= PAGE : ACCUEIL ================= -->
+        <section id="home" class="page">
+          <div class="newhero">
+            <div class="hero-kicker">ESPACE PERSONNEL / TABLEAU DE BORD</div>
+            <h1>Ton quotidien.<br>Sur la bonne voie<span>.</span></h1>
+            <p>
+              <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 2v6m10-6v6M3 10h18M7 14h2m3 0h2m3 0h1M7 17h2m3 0h2"/></svg>
+              <span id="heroDate">Suivi personnel</span>
+            </p>
+            <div class="hero-actions">
+              <button type="button" class="primary" data-go="times">＋ Nouveau pointage</button>
+              <button type="button" data-go="planning">Voir mon planning</button>
+              <button type="button" data-go="docs">Ouvrir ma bible technique</button>
+            </div>
+          </div>
+
+          <div class="overview-head">
+            <div>
+              <div class="hero-kicker">VUE D'ENSEMBLE</div>
+              <h2>Mon activité hebdomadaire</h2>
+            </div>
+            <div class="week-nav">
+              <button type="button" id="activityPrev" aria-label="Semaine précédente">‹</button>
+              <button type="button" id="activityToday" title="Revenir à aujourd'hui">
+                <span><span id="activityWeek"></span><small id="activityStatus"></small></span>
+              </button>
+              <button type="button" id="activityNext" aria-label="Semaine suivante">›</button>
+            </div>
+          </div>
+
+          <div class="grid-3">
+            <div class="stat-tile">
+              <span class="bigicon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>
+              </span>
+              <div>
+                <b>Heures travaillées</b>
+                <div class="stat-value" id="dashHours">—</div>
+                <small id="lastHours">Cumul de la semaine</small>
+              </div>
+            </div>
+            <div class="stat-tile">
+              <span class="bigicon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 2v6m10-6v6M3 10h18m-13 5 3 3 5-5"/></svg>
+              </span>
+              <div>
+                <b>Jours travaillés</b>
+                <div class="stat-value" id="dashNightCount">—</div>
+                <small id="dashDayCount">Pointages de la semaine</small>
+                <small id="weekFees25" style="display:block;margin-top:4px;"></small>
+                <small id="weekGain26" style="display:block;color:var(--peach);margin-top:4px;"></small>
+              </div>
+            </div>
+            <div class="stat-tile">
+              <span class="bigicon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg>
+              </span>
+              <div>
+                <b>Chantier de la semaine</b>
+                <div class="stat-value" id="dashSite">—</div>
+                <small id="dashSiteNote">Selon les pointages</small>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="hero-kicker">MA RÉMUNÉRATION</div>
+            <h2 style="margin:6px 0 4px;">Mes salaires mensuels</h2>
+            <p class="muted" style="margin:0;">Salaire, heures travaillées, majorations de nuit et absences comptés sur le même mois (M). Déplacements (GD & repas) payés le mois suivant (M+1).</p>
+            <div class="salary24grid">
+              <div class="result" style="margin:0;">
+                <div class="hero-kicker">PAIE DU MOIS EN COURS</div>
+                <h3 id="payTitle24" style="margin:6px 0 2px;">—</h3>
+                <div id="dashNights" class="stat-value peach">—</div>
+                <small>Net estimé (salaire M + déplacements M-1)</small>
+                <p id="lastTrack" class="muted" style="margin:6px 0 10px;font-size:13px;"></p>
+                <div id="payDetail24"></div>
+              </div>
+              <div class="result" style="margin:0;">
+                <div class="hero-kicker">MOIS SUIVANT (EN CONSTRUCTION)</div>
+                <h3 id="nextTitle24" style="margin:6px 0 2px;">—</h3>
+                <div id="dashNext21" class="stat-value">—</div>
+                <small>Net estimé (salaire M+1 + déplacements M)</small>
+                <p id="dashNextNote21" class="muted" style="margin:6px 0 10px;font-size:13px;"></p>
+                <div id="nextDetail24"></div>
+              </div>
+            </div>
+            <p class="muted" style="font-size:13px;margin:10px 0 14px;">Estimation à 75 % du brut. Absences non rémunérées déduites du brut mensuel. Route exclue. CIBTP séparé.</p>
+            <button type="button" data-go="salary">Voir ou modifier mes indemnités mensuelles</button>
+          </div>
+
+          <div class="card annual-box">
+            <div class="annual-ring">
+              <svg viewBox="0 0 120 120" aria-hidden="true">
+                <defs>
+                  <linearGradient id="annualGold">
+                    <stop stop-color="#a77b60"/>
+                    <stop offset="1" stop-color="#ffe2be"/>
+                  </linearGradient>
+                </defs>
+                <circle cx="60" cy="60" r="51" stroke="rgba(255,255,255,0.08)"></circle>
+                <circle id="annualArc" cx="60" cy="60" r="51" stroke="url(#annualGold)" stroke-linecap="round" stroke-dasharray="0 320.44"></circle>
+              </svg>
+              <div class="annual-center">
+                <strong id="annualPct">—</strong>
+                <small>Objectif annuel</small>
+              </div>
+            </div>
+            <div>
+              <div class="panel-head" style="margin-bottom:10px;">
+                <div>
+                  <div class="hero-kicker">MON TEMPS DE TRAVAIL</div>
+                  <h2 style="margin-top:4px;">Mon compteur annuel</h2>
+                </div>
+                <div class="actions">
+                  <button type="button" id="annualPrev" aria-label="Période précédente">‹</button>
+                  <button type="button" id="annualNow"><span id="annualPeriod"></span></button>
+                  <button type="button" id="annualNext" aria-label="Période suivante">›</button>
+                </div>
+              </div>
+              <div class="annual-meta">
+                <div><small>Cumul suivi</small><strong id="annualTotal">—</strong></div>
+                <div><small>Objectif annuel</small><strong id="annualGoal">1 607 h</strong></div>
+                <div><small>Au-delà du seuil</small><strong id="annualExtra">—</strong></div>
+              </div>
+              <p class="muted" id="annualNote" style="margin:6px 0;"></p>
+              <div class="mt-12">
+                <button type="button" class="primary" onclick="goToPage('salary'); payTab('archive');">＋ Importer mes bulletins de salaire</button>
+              </div>
+              <details>
+                <summary>Réglages du compteur</summary>
+                <form id="annualForm" class="mt-8">
+                  <div class="row">
+                    <div class="field"><label>Objectif annuel (h)</label><input id="annualTarget" type="number" min="1" max="3000" step="0.01" value="1607" required></div>
+                    <div class="field"><label>Cumul officiel (h décimales)</label><input id="annualBase" type="number" min="0" step="0.01" placeholder="Inconnu"></div>
+                    <div class="field"><label>Cumul arrêté au</label><input id="annualDate" type="date"></div>
+                    <button type="submit" class="primary">Enregistrer</button>
+                  </div>
+                </form>
+              </details>
+              <details>
+                <summary>Limites de modulation</summary>
+                <p class="muted" style="margin:6px 0;font-size:13.5px;">46 h/semaine · 45 h en moyenne sur 12 semaines (44 h en horaires de nuit) · 43 h en moyenne par semestre civil. Régularisation annuelle en octobre.</p>
+                <div id="v15Limits" class="muted" style="font-size:13.5px;"></div>
+              </details>
+            </div>
+          </div>
+
+          <div class="dashboard-panel">
+            <div class="panel-head">
+              <h2>
+                <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 2v6m10-6v6M3 10h18M7 14h2m3 0h2m3 0h1M7 17h2m3 0h2"/></svg>
+                Planning de la semaine
+              </h2>
+              <div class="actions">
+                <button type="button" id="prevWeek" aria-label="Semaine précédente">‹</button>
+                <span id="weekLabel" class="muted" style="font-size:13px;"></span>
+                <button type="button" id="nextWeek" aria-label="Semaine suivante">›</button>
+              </div>
+            </div>
+            <div id="weekGrid" class="week-grid"></div>
+          </div>
+        </section>
+
+        <!-- ================= PAGE : PLANNING & AGENDA ================= -->
+        <section id="planning" class="page hidden">
+          <div class="section-title">
+            <h2>Planning & Agenda</h2>
+            <span class="tag peach">Espace commun synchronisé</span>
+          </div>
+
+          <div class="pay-tabs cols-2" role="tablist" aria-label="Rubriques planning">
+            <button type="button" id="tab-plan-company" class="active" onclick="planTab('company')">Planning entreprise (PDF)</button>
+            <button type="button" id="tab-plan-agenda" onclick="planTab('agenda')">Agenda personnalisé</button>
+          </div>
+
+          <!-- Sous-onglet : Planning entreprise (commun) -->
+          <div id="panel-plan-company">
+            <div id="planImportCard" class="card hidden">
+              <div class="panel-head" style="margin-bottom:10px;">
+                <div>
+                  <div class="hero-kicker">PUBLICATION ADMINISTRATEUR</div>
+                  <h2 style="margin:6px 0 0;">Publier un planning pour toute l'équipe</h2>
+                </div>
+                <span class="tag peach">Admin</span>
+              </div>
+              <form id="planForm">
+                <div class="row">
+                  <div class="field" style="max-width:210px;"><label>Semaine concernée (lundi)</label><input type="date" id="planWeek" required></div>
+                  <div class="field" style="max-width:190px;"><label>Numéro de semaine</label><input id="planWeekNum" readonly style="color:var(--peach);font-weight:700;"></div>
+                  <div class="field"><label>Fichier PDF du planning</label><input type="file" id="planFile" accept="application/pdf,.pdf" required></div>
+                  <button type="submit" id="addPlanBtn" class="primary">Publier le planning</button>
+                </div>
+                <p id="planStatus" class="muted mt-8" style="margin-bottom:0;"></p>
+              </form>
+            </div>
+
+            <div id="planMemberNotice" class="card hidden">
+              <div class="hero-kicker">ESPACE COMMUN</div>
+              <p class="muted" style="margin:6px 0 0;">Les plannings hebdomadaires publiés par les administrateurs apparaissent automatiquement ci-dessous.</p>
+            </div>
+
+            <div id="planViewer" class="card hidden">
+              <div class="panel-head">
+                <div>
+                  <h3 id="planViewerTitle" style="margin:0;">Aperçu du planning</h3>
+                </div>
+                <div class="actions">
+                  <button type="button" id="openPlanTabBtn" class="primary">Ouvrir en grand ↗</button>
+                  <button type="button" id="closePlanViewerBtn">Fermer</button>
+                </div>
+              </div>
+              <div id="planViewerContent"></div>
+            </div>
+
+            <div class="card">
+              <div class="panel-head">
+                <h3 style="margin:0;">Plannings publiés (<span id="planCountBadge">0</span>)</h3>
+                <button type="button" id="refreshPlansBtn">Actualiser</button>
+              </div>
+              <div id="planPdfList"></div>
+            </div>
+          </div>
+
+          <!-- Sous-onglet : Agenda personnalisé -->
+          <div id="panel-plan-agenda" class="hidden">
+            <div class="card">
+              <div class="panel-head">
+                <div>
+                  <div class="hero-kicker">MON CALENDRIER</div>
+                  <h2 id="calLabel" style="margin-top:4px;text-transform:capitalize;">—</h2>
+                </div>
+                <div class="actions">
+                  <button type="button" id="calPrev" aria-label="Mois précédent">‹</button>
+                  <button type="button" id="calToday">Aujourd'hui</button>
+                  <button type="button" id="calNext" aria-label="Mois suivant">›</button>
+                  <button type="button" class="primary" onclick="exportAgendaIcs()">Exporter (.ics)</button>
+                </div>
+              </div>
+
+              <div class="cal-weekdays">
+                <div>Lun</div><div>Mar</div><div>Mer</div><div>Jeu</div><div>Ven</div><div>Sam</div><div>Dim</div>
+              </div>
+              <div id="calGrid" class="cal-grid"></div>
+              <div id="calMonthSummary" class="result mt-12"></div>
+              <p class="muted mt-12" style="margin-bottom:0;font-size:12.5px;">Clique sur un jour pour pré-remplir la date ci-dessous. Les badges <b>GD</b>, <b>Repas</b>, postes et absences issus de tes pointages s'affichent directement sur chaque jour.</p>
+            </div>
+
+            <div class="card">
+              <h3>Ajouter un événement à mon agenda</h3>
+              <form id="agendaForm">
+                <div class="row">
+                  <div class="field" style="max-width:190px;"><label>Date</label><input type="date" id="agDate" required></div>
+                  <div class="field"><label>Titre</label><input id="agTitle" required placeholder="Ex. Nuit Troyes, Formation, RDV..."></div>
+                  <div class="field" style="max-width:190px;">
+                    <label>Catégorie</label>
+                    <select id="agCat">
+                      <option value="jour">Chantier Jour</option>
+                      <option value="nuit">Chantier Nuit</option>
+                      <option value="repos">Repos</option>
+                      <option value="conge">Congé / RTT</option>
+                      <option value="formation">Formation</option>
+                      <option value="perso">Personnel</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="row mt-12">
+                  <div class="field" style="max-width:160px;"><label>Début</label><input type="time" id="agStart"></div>
+                  <div class="field" style="max-width:160px;"><label>Fin</label><input type="time" id="agEnd"></div>
+                  <div class="field"><label>Chantier / Lieu</label><input id="agSite" placeholder="Facultatif"></div>
+                  <div class="field"><label>Note</label><input id="agNote" placeholder="Facultatif"></div>
+                  <button type="submit" class="primary">Ajouter à l'agenda</button>
+                </div>
+              </form>
+            </div>
+
+            <div class="card">
+              <h3>Événements du mois</h3>
+              <div id="agendaList"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================= PAGE : POINTAGES ================= -->
+        <section id="times" class="page hidden">
+          <div class="section-title">
+            <h2>Pointages & heures travaillées</h2>
+            <span class="tag peach" id="timesMonthTag">Suivi terrain</span>
+          </div>
+
+          <div class="card">
+            <h3>Nouveau pointage</h3>
+            <p class="muted" style="margin-top:0;">Enregistre tes heures travaillées, heures de nuit, absences (mois M) et tes indemnités de déplacement (versées en M+1).</p>
+            <form id="timeForm">
+              <div class="shift-picks">
+                <button type="button" data-shift="Jour">☀ Service de jour <small>Matin + après-midi</small></button>
+                <button type="button" data-shift="Nuit" class="selected">☾ Service de nuit <small>Horaires libres</small></button>
+              </div>
+
+              <div class="row">
+                <div class="field"><label>Date de début de poste</label><input type="date" id="tDate" required></div>
+                <div class="field">
+                  <label>Type de service</label>
+                  <select id="tType">
+                    <option>Nuit</option>
+                    <option>Jour</option>
+                    <option>Samedi</option>
+                    <option>Dimanche / férié</option>
+                    <option>Congé</option>
+                    <option>Repos</option>
+                    <option>Absence non rémunérée</option>
+                  </select>
+                </div>
+                <div class="field"><label>Chantier</label><input id="tSite" placeholder="Ex. Troyes, Paris Nord..."></div>
+              </div>
+
+              <div id="nightHours" class="row mt-16">
+                <div class="field"><label>Début payé</label><input type="time" id="tStart" value="22:00"></div>
+                <div class="field"><label>Fin payée</label><input type="time" id="tEnd" value="06:00"></div>
+              </div>
+
+              <div id="dayHours" class="hidden mt-16">
+                <div class="row">
+                  <div class="field"><label>Matin · début</label><input type="time" id="amStart" value="07:30"></div>
+                  <div class="field"><label>Matin · fin</label><input type="time" id="amEnd" value="12:00"></div>
+                  <div class="field"><label>Après-midi · début</label><input type="time" id="pmStart" value="13:00"></div>
+                  <div class="field"><label>Après-midi · fin</label><input type="time" id="pmEnd" value="16:30"></div>
+                </div>
+              </div>
+
+              <div id="absenceHours" class="hidden result mt-16">
+                <div class="row">
+                  <div class="field" style="max-width:240px;">
+                    <label>Heures d'absence non rémunérée (déduites du brut du mois M)</label>
+                    <input type="number" id="absHours" min="0.25" max="24" step="0.25" value="7">
+                  </div>
+                  <div class="field">
+                    <small class="muted" id="absDeductionPreview" style="margin-bottom:10px;"></small>
+                  </div>
+                </div>
+              </div>
+
+              <div class="row mt-16">
+                <div class="field">
+                  <label>Déplacement professionnel</label>
+                  <select id="tripMode201">
+                    <option value="none">Aucun déplacement</option>
+                    <option value="out">Aller — début de semaine</option>
+                    <option value="back">Retour — fin de semaine</option>
+                    <option value="other">Autre déplacement</option>
+                  </select>
+                </div>
+                <div class="field" style="max-width:210px;" id="overtimeField">
+                  <label>Dont heures supp. (h)</label>
+                  <input type="number" id="tOvertime" min="0" max="24" step="0.25" value="0">
+                </div>
+                <div class="field"><label>Observation rapide</label><input id="tNote" placeholder="Facultatif"></div>
+              </div>
+
+              <div id="tripFields201" class="hidden result mt-12">
+                <div class="row">
+                  <div class="field"><label>Date réelle du trajet (<span id="tripDay29"></span>)</label><input type="date" id="tripDate201"></div>
+                  <div class="field"><label>Départ du trajet</label><input id="routeFrom" placeholder="Domicile ou chantier"></div>
+                  <div class="field"><label>Destination du trajet</label><input id="routeTo19" placeholder="Chantier ou domicile"></div>
+                  <div class="field" style="max-width:130px;"><label>Route · h</label><input type="number" id="routeH" min="0" max="24" value="0"></div>
+                  <div class="field" style="max-width:130px;"><label>Minutes</label><input type="number" id="routeM" min="0" max="59" value="0"></div>
+                </div>
+                <details>
+                  <summary>Détails facultatifs du trajet</summary>
+                  <div class="row mt-8">
+                    <div class="field">
+                      <label>Nature du trajet</label>
+                      <select id="routeKind">
+                        <option value="unknown">À confirmer / non classé</option>
+                        <option value="eligible">Temps de voyage éligible (50 %)</option>
+                        <option value="detente">Voyage de détente</option>
+                        <option value="local">Hébergement / chantier ou petit déplacement</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label>Sens du trajet</label>
+                      <select id="routeDirection19">
+                        <option value="">À préciser</option>
+                        <option>Aller chantier</option>
+                        <option>Retour domicile</option>
+                        <option>Autre</option>
+                      </select>
+                    </div>
+                    <div class="field" style="max-width:130px;"><label>Réelle · h</label><input id="routeActualH19" type="number" min="0" max="24" placeholder="—"></div>
+                    <div class="field" style="max-width:130px;"><label>Réelle · min</label><input id="routeActualM19" type="number" min="0" max="59" placeholder="0"></div>
+                  </div>
+                  <div class="row mt-12">
+                    <div class="field"><label>Rôle</label><select id="routeRole19"><option>Conducteur</option><option>Passager</option><option>Autre</option></select></div>
+                    <div class="field"><label>Véhicule</label><select id="routeVehicle19"><option>Entreprise attribué</option><option>Entreprise autre</option><option>Personnel</option><option>Autre</option></select></div>
+                    <div class="field"><label>Consigne / observation</label><input id="routeNote19" placeholder="Ex. récupération demandée par le chef"></div>
+                  </div>
+                  <div class="actions mt-12">
+                    <label class="select31"><input type="checkbox" id="routeMaterial19" checked>Matériel professionnel transporté</label>
+                    <label class="select31"><input type="checkbox" id="routeCrew19">Collègues récupérés</label>
+                  </div>
+                  <p class="muted mt-8" style="font-size:13px;">Indemnité potentielle (50 %, hors prévision) : <b id="routePreview">0 €</b></p>
+                </details>
+              </div>
+
+              <div class="result mt-16">
+                <h3 style="margin-bottom:8px;">Indemnités de déplacement</h3>
+                <div class="pick28">
+                  <label class="select31"><input type="checkbox" id="gd21"><span><strong id="gdAmount28">84,00 €</strong><small>Grand déplacement</small></span></label>
+                  <label class="select31"><input type="checkbox" id="meal21"><span><strong id="mealAmount28">17,00 €</strong><small>Indemnité repas</small></span></label>
+                </div>
+                <p id="ind21" class="muted mt-8" style="margin-bottom:0;font-size:13.5px;"></p>
+              </div>
+
+              <div class="result live-card mt-16">
+                <h3>Mes gains en direct</h3>
+                <div id="live22" aria-live="polite"></div>
+                <small class="muted">Net estimé à 75 % du brut. Majoration nuit payée sur le mois M ; déplacements (GD & repas) payés sur le mois M+1.</small>
+              </div>
+
+              <div class="time-total">
+                <div><small id="timePreviewLabel">Total des heures travaillées</small><strong id="timePreview">8 h</strong></div>
+                <button type="submit" class="primary">✓ Enregistrer mon pointage</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="card">
+            <h3>Historique</h3>
+            <p class="muted" style="margin-top:0;">Gains par date de début de poste : base indicative + nuit (mois M) + indemnités (M+1), net estimé à 75 %. Les frais ne sont comptés qu'une fois par date.</p>
+            <div id="timeRows" class="history27"></div>
+          </div>
+        </section>
+
+        <!-- ================= PAGE : SALAIRE ================= -->
+        <section id="salary" class="page hidden">
+          <div class="section-title"><h2>Mon espace rémunération</h2></div>
+          <div class="pay-tabs" role="tablist" aria-label="Rubriques salaire">
+            <button type="button" id="tab-forecast" class="active" onclick="payTab('forecast')">Mon prochain salaire</button>
+            <button type="button" id="tab-compare" onclick="payTab('compare')">Analyse de paie</button>
+            <button type="button" id="tab-archive" onclick="payTab('archive')">Mes bulletins de paie</button>
+            <button type="button" id="tab-cibtp" onclick="payTab('cibtp')">Congés CIBTP</button>
+          </div>
+
+          <div id="panel-forecast">
+            <div class="grid-4">
+              <div class="kpi-card">
+                <span class="kpi-label">Taux horaire de référence</span>
+                <div class="metric" id="refRate">14,4884 €</div>
+                <span class="kpi-sub">Dernière valeur communiquée</span>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">Majoration de nuit</span>
+                <div class="metric" id="refNight">+50 %</div>
+                <span class="kpi-sub">Payée sur le même mois (M)</span>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">Grand déplacement</span>
+                <div class="metric" id="refGd">84 €</div>
+                <span class="kpi-sub">Versé le mois suivant (M+1)</span>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">Repas retour vendredi</span>
+                <div class="metric" id="refMeal">17 €</div>
+                <span class="kpi-sub">Versé le mois suivant (M+1)</span>
+              </div>
+            </div>
+
+            <div class="card">
+              <h3>Indemnités de déplacement</h3>
+              <p class="muted" style="margin-top:0;">Récapitulatif mensuel rétroactif : remplace les indemnités des pointages du même mois, sans les additionner (paiement automatique en M+1).</p>
+              <form id="gdForm">
+                <div class="row">
+                  <div class="field"><label>Mois travaillé</label><input type="month" id="gdMonth" required></div>
+                  <div class="field"><label>Jours de grand déplacement</label><input type="number" id="gdDays" min="0" value="12" required></div>
+                  <div class="field"><label>Repas retour vendredi (nombre)</label><input type="number" id="gdMeals" min="0" value="3"></div>
+                  <button type="submit" class="primary">Enregistrer le total mensuel</button>
+                </div>
+              </form>
+              <div id="gdRows" class="mt-12"></div>
+            </div>
+
+            <div class="card">
+              <h3>Mon prochain salaire — suivi prévisionnel</h3>
+              <div class="field" style="max-width:240px;">
+                <label>Mois de la paie (bulletin)</label>
+                <input type="month" id="salaryMonth">
+              </div>
+              <div class="grid-5">
+                <div class="result" style="margin:0;"><small>Heures travaillées (M)</small><div class="metric" id="salaryHours">0 h</div></div>
+                <div class="result" style="margin:0;"><small>Base brute M (après absences)</small><div class="metric" id="salaryBase">0 €</div></div>
+                <div class="result" style="margin:0;"><small>Majoration nuit (M)</small><div class="metric" id="salaryNight">0 €</div></div>
+                <div class="result" style="margin:0;"><small>Trajets · potentiel (M-1)</small><div class="metric" id="salaryRoute">0 €</div></div>
+                <div class="result" style="margin:0;"><small>Frais versés (acquis M-1)</small><div class="metric peach" id="salaryNext">0 €</div></div>
+              </div>
+              <div id="hoursBreakdown" class="mt-16"></div>
+              <div id="v15PayDetail" class="result mt-16"></div>
+            </div>
+          </div>
+
+          <div id="panel-compare" class="hidden">
+            <div class="card">
+              <div class="hero-kicker">CONTRÔLE DE PAIE</div>
+              <h2 style="margin:6px 0 8px;">Prévision / bulletin réel</h2>
+              <div class="row">
+                <div class="field" style="max-width:240px;"><label>Mois du bulletin</label><input type="month" id="cmpMonth"></div>
+                <button type="button" onclick="cmpLoad()">Actualiser</button>
+                <button type="button" onclick="payTab('archive')">Mes bulletins PDF</button>
+              </div>
+              <div id="cmpInfo" class="result mt-12"></div>
+              <div class="tablewrap mt-12">
+                <table>
+                  <thead><tr><th>À vérifier</th><th>Prévision</th><th>Bulletin</th><th>Écart</th></tr></thead>
+                  <tbody id="cmpRows"></tbody>
+                </table>
+              </div>
+              <div class="actions mt-16">
+                <button type="button" class="primary" onclick="cmpDraft()">Préparer une demande de vérification</button>
+              </div>
+              <textarea id="cmpMail" class="mt-12" rows="8" placeholder="Brouillon modifiable..."></textarea>
+              <div class="actions mt-12">
+                <button type="button" onclick="cmpClaim()">Enregistrer la vérification</button>
+                <button type="button" class="primary" onclick="cmpEmail()">Ouvrir dans ma messagerie</button>
+              </div>
+            </div>
+            <div class="card">
+              <h3>Demandes de réclamation enregistrées</h3>
+              <div id="savedClaimList"></div>
+            </div>
+            <div class="card">
+              <h3>Historique des vérifications</h3>
+              <p class="muted" style="margin-top:0;font-size:13px;">Vérifications complètes déjà ouvertes par mail.</p>
+              <div id="claimList"></div>
+            </div>
+          </div>
+
+          <div id="panel-archive" class="hidden">
+            <div class="card">
+              <div class="hero-kicker">ARCHIVES PERSONNELLES</div>
+              <h2 style="margin:6px 0 8px;">Mes bulletins de salaire</h2>
+              <p class="muted" style="margin-top:0;">Ajoute tes PDF, puis consulte ou exporte tes bulletins à tout moment.</p>
+              <form id="payImport">
+                <div class="row">
+                  <div class="field"><label>Mois du bulletin</label><input id="payMonth" type="month" required></div>
+                  <div class="field"><label>Net payé (€, facultatif)</label><input id="payNet" type="number" step="0.01" placeholder="Ex. 2450.00"></div>
+                  <div class="field"><label>Bulletin PDF</label><input id="payFile" type="file" accept="application/pdf,.pdf" required></div>
+                  <button type="submit" class="primary">Importer le bulletin</button>
+                </div>
+              </form>
+              <div id="payList" class="mt-16"></div>
+            </div>
+
+            <div class="card">
+              <h3>Lecture assistée du bulletin</h3>
+              <p class="muted" style="margin-top:0;">Copie le texte de ton PDF (Ctrl + A puis Ctrl + C) et colle-le ici pour extraire automatiquement tes lignes et ton cumul annuel.</p>
+              <textarea id="text17" rows="5" placeholder="Colle le texte du bulletin ici..."></textarea>
+              <div class="actions mt-12">
+                <button type="button" onclick="parse17()">Analyser le texte</button>
+              </div>
+              <div id="fields17" class="row mt-12"></div>
+              <div class="actions mt-16">
+                <button type="button" class="primary" onclick="apply17()">Valider les données vérifiées</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="panel-cibtp" class="hidden">
+            <div class="card">
+              <div class="hero-kicker">CONGÉS · CIBTP</div>
+              <h2 style="margin:6px 0 12px;">Mes droits et vacances</h2>
+              <div id="cpSummary"></div>
+              <form id="cpForm" class="mt-16">
+                <div class="row">
+                  <div class="field"><label>Début</label><input type="date" id="cpStart" required></div>
+                  <div class="field"><label>Fin incluse</label><input type="date" id="cpEnd" required></div>
+                  <div class="field"><label>Jours décomptés</label><input type="number" id="cpDays" min="1" max="365" required></div>
+                  <div class="field"><label>Statut</label><select id="cpStatus"><option>Prévu</option><option>Demandé</option><option>Validé</option><option>Indemnisé</option></select></div>
+                  <button type="submit" class="primary">Ajouter</button>
+                </div>
+              </form>
+              <div id="cpList" class="mt-16"></div>
+            </div>
+
+            <div class="card">
+              <h3>Simulateur CIBTP</h3>
+              <div class="row">
+                <div class="field"><label>Jours</label><input id="cpSim" type="number" min="0" max="365" value="5"></div>
+                <div class="field"><label>Brut journalier estimé (€)</label><input id="cpRate" type="number" min="0" step="0.01" value="110"></div>
+                <div class="field"><label>Net / brut (%)</label><input id="cpRatio" type="number" min="0" max="100" step="0.1" value="78"></div>
+              </div>
+              <div id="cpEstimate" class="result mt-12"></div>
+            </div>
+
+            <div class="card">
+              <h3>Historique des versements</h3>
+              <div id="cpPayments"></div>
+              <form id="cpPayForm" class="mt-12">
+                <div class="row">
+                  <div class="field"><label>Date de paiement</label><input id="cpPayDate" type="date" required></div>
+                  <div class="field"><label>Net versé (€)</label><input id="cpPayNet" type="number" min="0" step="0.01" required></div>
+                  <button type="submit" class="primary">Ajouter le versement</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================= PAGE : BIBLE TECHNIQUE ================= -->
+        <section id="docs" class="page hidden">
+          <div class="section-title">
+            <h2>Bible technique</h2>
+            <span class="tag peach">Espace commun · DTS + ISF</span>
+          </div>
+
+          <div class="card">
+            <div class="hero-kicker">RECHERCHE TECHNIQUE</div>
+            <h2 style="margin:6px 0 8px;">Retrouve vite l'information.</h2>
+            <p class="muted" style="margin-top:0;">Recherche par titre, numéro, mots-clés et texte indexé, avec ouverture directe à la bonne page.</p>
+            <div class="inline-form">
+              <input id="docSearch" placeholder="Ex. sertissage, raccordement, voie, repérage, NS1...">
+              <button type="button" id="clearDocSearchBtn">✕ Effacer</button>
+            </div>
+            <div id="docResults" class="mt-16"></div>
+          </div>
+
+          <div id="docViewer" class="card hidden">
+            <div class="panel-head">
+              <div>
+                <h3 id="docViewerTitle" style="margin:0;">Aperçu PDF</h3>
+                <small id="docViewerHint" class="muted"></small>
+              </div>
+              <div class="actions">
+                <button type="button" id="openPdfTabBtn" class="primary">Ouvrir en grand ↗</button>
+                <button type="button" id="closeDocViewerBtn">Fermer</button>
+              </div>
+            </div>
+            <div id="docViewerContent"></div>
+          </div>
+
+          <div id="docAdminCard" class="card hidden">
+            <div class="panel-head" style="margin-bottom:10px;">
+              <div>
+                <div class="hero-kicker">PUBLICATION ADMINISTRATEUR</div>
+                <h3 style="margin:6px 0 0;">Ajouter un document à la bibliothèque commune</h3>
+              </div>
+              <span class="tag peach">Admin</span>
+            </div>
+            <form id="docForm">
+              <div class="row">
+                <div class="field" style="max-width:170px;">
+                  <label>Type</label>
+                  <select id="dType">
+                    <option>DTS</option>
+                    <option>ISF</option>
+                    <option>Autre</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>Numéro / référence</label>
+                  <input id="dRef" placeholder="Ex. DTS 8 / ISF 65140..." required>
+                </div>
+                <div class="field">
+                  <label>Titre</label>
+                  <input id="dTitle" placeholder="Titre du document" required>
+                </div>
+              </div>
+              <div class="row mt-12">
+                <div class="field">
+                  <label>Mots-clés (séparés par des virgules)</label>
+                  <input id="dKeys" placeholder="sertissage, pince, conducteur">
+                </div>
+                <div class="field">
+                  <label>PDF original</label>
+                  <input id="dFile" type="file" accept="application/pdf">
+                </div>
+              </div>
+              <div class="field mt-12">
+                <label>Texte indexé pour la recherche (extrait automatiquement du PDF, ou colle le texte ici)</label>
+                <textarea id="dText" placeholder="Colle ici le texte du document ou les passages utiles (facultatif si tu ajoutes un PDF)."></textarea>
+              </div>
+              <p id="pdfStatus" class="muted mt-8" style="margin-bottom:0;"></p>
+              <button type="submit" id="addDocBtn" class="primary mt-12">Publier dans la bibliothèque</button>
+            </form>
+
+            <details class="mt-16">
+              <summary>Importer plusieurs PDF d'un coup</summary>
+              <div class="row mt-12">
+                <div class="field" style="max-width:170px;">
+                  <label>Catégorie</label>
+                  <select id="pdfType"><option>DTS</option><option>ISF</option><option>Autre</option></select>
+                </div>
+                <div class="field"><label>Fichiers PDF</label><input type="file" id="pdfBulkInput" accept="application/pdf" multiple></div>
+                <button type="button" id="importPdfBtn" class="primary">Analyser & Publier</button>
+              </div>
+            </details>
+          </div>
+
+          <div class="card">
+            <div class="panel-head">
+              <h2 style="margin:0;">Documents publiés (<span id="docCountBadge">0</span>)</h2>
+              <div class="actions">
+                <button type="button" id="refreshDocsBtn">Actualiser</button>
+                <button type="button" id="toggleDocListBtn">Masquer tout</button>
+                <button type="button" id="deleteAllDocsBtn" class="danger hidden">Tout supprimer</button>
+              </div>
+            </div>
+            <div id="docListBody">
+              <div id="docList"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================= PAGE : ADMINISTRATIF ================= -->
+        <section id="admin" class="page hidden">
+          <div class="section-title"><h2>Administratif</h2></div>
+
+          <div class="card">
+            <h3>Congés et RTT</h3>
+            <form id="leaveForm">
+              <div class="row">
+                <div class="field"><label>Nom</label><input id="leaveLastName" required placeholder="DUPONT"></div>
+                <div class="field"><label>Prénom</label><input id="leaveFirstName" required placeholder="Jean"></div>
+                <div class="field">
+                  <label>Type</label>
+                  <select id="leaveType">
+                    <option value="Congé payé*">Congé payé</option>
+                    <option value="Congé non payé">Congé non payé</option>
+                    <option value="RTT (forfait-jour)">RTT (forfait-jour)</option>
+                    <option value="Autre">Autre (préciser + justificatif)</option>
+                  </select>
+                </div>
+              </div>
+              <div class="row mt-12">
+                <div class="field"><label>Du</label><input type="date" id="leaveStart" required></div>
+                <div class="field"><label>Au (inclus)</label><input type="date" id="leaveEnd" required></div>
+                <div class="field">
+                  <label>Mode de décompte</label>
+                  <select id="leaveMode">
+                    <option value="work">jour(s) ouvré(s)</option>
+                    <option value="legal">jour(s) ouvrable(s)</option>
+                  </select>
+                </div>
+                <div class="field"><label>Nombre de jours</label><input type="number" id="leaveDays" min="0" step="0.5" required></div>
+              </div>
+              <div class="field mt-12"><label>Précisions / motif (si Autre)</label><textarea id="leaveNote" placeholder="Facultatif"></textarea></div>
+
+              <div class="mt-16">
+                <h3 style="margin-bottom:6px;">Signature du salarié</h3>
+                <p class="muted" style="margin-top:0;font-size:13px;">Signe à la souris ou au doigt.</p>
+                <canvas id="leaveSignature" width="900" height="240" aria-label="Zone de signature manuscrite" style="display:block;width:100%;max-width:520px;height:auto;background:#fff;border-radius:14px;touch-action:none;border:1px solid var(--border-strong);"></canvas>
+                <div class="actions mt-12">
+                  <button type="button" id="clearLeaveSignature">Effacer la signature</button>
+                  <button type="submit" class="primary">Préparer la demande</button>
+                  <button type="button" id="cancelLeave" class="danger">Annuler la demande</button>
+                  <button type="button" onclick="printLeave()">Imprimer / PDF</button>
+                  <button type="button" onclick="draftLeaveMail()">Préparer le mail</button>
+                </div>
+              </div>
+            </form>
+            <div id="leavePreview" class="mt-16"></div>
+          </div>
+
+          <div class="card">
+            <h3>Habilitations & documents administratifs</h3>
+            <form id="adminDocForm">
+              <div class="row">
+                <div class="field"><label>Nom du document</label><input id="adminDocTitle" required placeholder="Ex. Habilitation électrique, AIPR, Contrat..."></div>
+                <div class="field" style="max-width:200px;"><label>Type</label><select id="adminDocCat"><option>Habilitation</option><option>Contrat</option><option>Attestation</option><option>Autre</option></select></div>
+                <div class="field"><label>Fichier (PDF ou image)</label><input type="file" id="adminDocFile" accept="application/pdf,image/*" required></div>
+                <button type="submit" class="primary">Ajouter</button>
+              </div>
+            </form>
+            <div id="adminDocList" class="mt-16"></div>
+          </div>
+        </section>
+
+        <!-- ================= PAGE : RAPPORTS ================= -->
+        <section id="reports" class="page hidden">
+          <div class="section-title"><h2>Rapports et pointages</h2></div>
+
+          <div class="card">
+            <div class="row">
+              <div class="field"><label>Du</label><input type="date" id="reportStart"></div>
+              <div class="field"><label>Au</label><input type="date" id="reportEnd"></div>
+              <button type="button" onclick="loadReportAccess()">Afficher les accès voies</button>
+            </div>
+
+            <div class="result mt-16">
+              <h3>Accès aux voies par intervention</h3>
+              <div id="reportAccess"></div>
+              <small class="muted">Horaires techniques uniquement, sans incidence sur la paie.</small>
+            </div>
+
+            <div class="result mt-16">
+              <h3>Rapports liés aux pointages</h3>
+              <div id="dailyList29"></div>
+              <div id="dailyEditor29" class="mt-12"></div>
+            </div>
+
+            <div class="actions mt-16">
+              <button type="button" class="primary" onclick="preview31()">Visualiser mon rapport</button>
+              <button type="button" onclick="print31()">Imprimer / PDF</button>
+              <button type="button" onclick="mail31()">Préparer le mail</button>
+            </div>
+
+            <div id="reportPreview" class="result hidden mt-16" style="white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65;"></div>
+
+            <div id="mailPanel31" class="result hidden mt-16">
+              <h3>Aperçu du mail</h3>
+              <div class="field"><label>Objet</label><input id="mailSubject31"></div>
+              <div class="field mt-12"><label>Message modifiable</label><textarea id="mailBody31" rows="12"></textarea></div>
+              <p class="muted mt-8" style="font-size:13px;">Ajoute les pièces jointes dans ta messagerie avant envoi.</p>
+              <button type="button" class="primary mt-8" onclick="send31()">Ouvrir ma messagerie</button>
+            </div>
+
+            <div class="mt-16">
+              <h3>Pièces jointes de la période</h3>
+              <div id="reportFiles"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="section-title" style="margin-top:0;"><h2>Chantiers & ARF</h2></div>
+            <form id="siteForm">
+              <div class="row">
+                <div class="field"><label>Date</label><input type="date" id="sDate" required></div>
+                <div class="field"><label>Chantier</label><input id="sName" required placeholder="Ex. Troyes"></div>
+                <div class="field"><label>Type</label><select id="sType"><option>ARF</option><option>Photo chantier</option><option>Observation</option><option>Autre</option></select></div>
+                <div class="field"><label>Fichier / photo</label><input type="file" id="sFile" accept="image/*,.pdf"></div>
+              </div>
+              <div class="field mt-12"><label>Résumé / travaux / météo / voies / horaires</label><textarea id="sNote" placeholder="Ex. accès voies 23h30–4h, finition centre K..."></textarea></div>
+              <button type="submit" class="primary mt-12">Enregistrer</button>
+            </form>
+            <div id="siteList" class="mt-16"></div>
+          </div>
+        </section>
+
+        <!-- ================= PAGE : MON COMPTE ================= -->
+        <section id="account" class="page hidden">
+          <div class="section-title">
+            <h2>Mon compte</h2>
+            <span class="tag peach" id="accountRoleBadge">Utilisateur</span>
+          </div>
+
+          <div class="pay-tabs cols-2" role="tablist" aria-label="Rubriques mon compte">
+            <button type="button" id="tab-account-profile" class="active" onclick="accountTab('profile')">Mon profil</button>
+            <button type="button" id="tab-account-password" onclick="accountTab('password')">Mot de passe</button>
+          </div>
+
+          <div id="panel-account-profile">
+            <div class="card">
+              <h3>Profil connecté</h3>
+              <p class="muted">Adresse e-mail : <strong id="accountEmail" style="color:var(--txt);">—</strong></p>
+              <p class="muted">Rôle : <strong id="accountRole" style="color:var(--peach);">—</strong></p>
+              <div class="row mt-12" style="align-items:center;">
+                <div class="field" style="max-width:420px;">
+                  <label>Identifiant utilisateur (UID Firebase)</label>
+                  <input id="accountUid" readonly style="font-family:monospace;font-size:13px;">
+                </div>
+                <button type="button" id="copyUidBtn">Copier l'UID</button>
+              </div>
+            </div>
+
+            <div id="adminInvitesCard" class="card hidden">
+              <div class="panel-head" style="margin-bottom:10px;">
+                <div>
+                  <div class="hero-kicker">GESTION DES ACCÈS</div>
+                  <h3 style="margin:6px 0 0;">Codes & liens d'invitation (<span id="inviteCountBadge">0</span>)</h3>
+                </div>
+                <div class="actions">
+                  <span class="tag peach">Admin</span>
+                  <button type="button" id="refreshInvitesBtn">Actualiser</button>
+                </div>
+              </div>
+              <p class="muted" style="margin-top:0;">Chaque code est à usage unique. Copie le lien d'invitation pour ouvrir directement le formulaire d'inscription avec le code pré-rempli.</p>
+              <form id="inviteForm">
+                <div class="row">
+                  <div class="field">
+                    <label for="inviteNote">Mémo (facultatif — ex. prénom du collègue)</label>
+                    <input id="inviteNote" maxlength="80" placeholder="Ex. Alex — équipe nuit">
+                  </div>
+                  <button type="submit" id="createInviteBtn" class="primary">＋ Générer un code</button>
+                </div>
+                <p id="inviteStatus" class="muted mt-8" style="margin-bottom:0;"></p>
+              </form>
+              <div id="inviteList" class="mt-16"></div>
+            </div>
+          </div>
+
+          <div id="panel-account-password" class="hidden">
+            <div class="card">
+              <div class="hero-kicker">SÉCURITÉ</div>
+              <h3 style="margin:6px 0 8px;">Modifier mon mot de passe</h3>
+              <p class="muted" style="margin-top:0;">Saisis ton mot de passe actuel puis choisis un nouveau mot de passe (6 caractères minimum).</p>
+              <form id="passwordForm" style="max-width:460px;">
+                <div class="field">
+                  <label for="curPass">Mot de passe actuel</label>
+                  <input type="password" id="curPass" required autocomplete="current-password" placeholder="••••••••">
+                </div>
+                <div class="field mt-12">
+                  <label for="newPass">Nouveau mot de passe</label>
+                  <input type="password" id="newPass" required minlength="6" autocomplete="new-password" placeholder="••••••••">
+                </div>
+                <div class="field mt-12">
+                  <label for="newPassConfirm">Confirmer le nouveau mot de passe</label>
+                  <input type="password" id="newPassConfirm" required minlength="6" autocomplete="new-password" placeholder="••••••••">
+                </div>
+                <p id="passwordMsg" class="muted mt-12" style="min-height:20px;margin-bottom:10px;"></p>
+                <button type="submit" id="savePassBtn" class="primary">Mettre à jour le mot de passe</button>
+              </form>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================= PAGE : PARAMÈTRES ================= -->
+        <section id="settings" class="page hidden">
+          <div class="section-title"><h2>Paramètres</h2></div>
+          <div class="card">
+            <h3>Réglages de rémunération</h3>
+            <div class="row">
+              <div class="field"><label>Taux horaire brut (€)</label><input type="number" step="any" min="0" id="rate" value="14.4884"></div>
+              <div class="field"><label>Majoration de nuit (%)</label><input type="number" step="any" min="0" id="nightRate" value="50"></div>
+              <div class="field"><label>Grand déplacement / jour (€)</label><input type="number" step="any" min="0" id="gdRate" value="84"></div>
+              <div class="field"><label>Repas retour (€)</label><input type="number" step="any" min="0" id="mealRate" value="17"></div>
+            </div>
+            <p id="settingsBasePreview" class="muted mt-12" style="margin-bottom:0;font-size:13.5px;"></p>
+            <button type="button" id="saveSettings" class="primary mt-16">Enregistrer les réglages</button>
+          </div>
+
+          <div class="card">
+            <h3>Export et import des données</h3>
+            <div class="actions">
+              <button type="button" class="primary" id="exportBtn">Exporter en JSON</button>
+              <label class="btn" style="margin-bottom:0;">Importer un fichier JSON<input type="file" id="importFile" accept="application/json" hidden></label>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <footer>MON ESPACE PRO • Les consignes officielles du chantier et les autorisations en vigueur restent prioritaires.</footer>
+  </div>
+
+</body>
+</html>

@@ -1,0 +1,3262 @@
+/* =========================================
+   LOGIQUE PRINCIPALE — ÉDITION ÉCLIPSE
+   ========================================= */
+if (window.pdfjsLib) {
+  pdfjsLib.GlobalWorkerOptions.workerSrc =
+    'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+}
+
+let items = [];
+let sharedPlannings = [];
+let sharedDocs = [];
+let invites = [];
+let userProfile = { uid: '', email: '', role: 'user' };
+let settings = { ...DEFAULT_SETTINGS };
+let isRegistering = false;
+let weekOffset = 0;
+let annualOffset = 0;
+let calOffset = 0;
+let selectedCalDate = '';
+let currentPdfUrl = null;
+let currentPdfPageUrl = null;
+let currentPlanPdfUrl = null;
+let currentPayPdfUrl = null;
+let leaveMailText = '';
+let draft30 = [];
+let activeClaimId = null;
+let cmpLoadSeq = 0;
+const openArchiveFolders = new Set();
+
+const $ = (id) => document.getElementById(id);
+const isAdmin = () => userProfile?.role === 'admin';
+
+function esc(text) {
+  return String(text ?? '').replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
+}
+
+function capitalizeFirst(str) {
+  const s = String(str ?? '').trim();
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : '';
+}
+
+function normalizeText(text) {
+  return String(text ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+}
+
+function parseDecimal(val, fallback = 0) {
+  const n = Number(String(val ?? '').trim().replace(/\s/g, '').replace(',', '.'));
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function fixPdfEncoding(text) {
+  const hasBrokenAccents = /[a-zA-Z][ÈËÍÓÙÁ‚]|[a-zA-Z]í[a-zA-Z]| ‡ /.test(text);
+  if (!hasBrokenAccents) return text;
+  const map = {
+    '‡': 'à', '‚': 'â', 'È': 'é', 'Ë': 'è', 'Í': 'ê', 'Î': 'ë',
+    'Ó': 'î', 'Ô': 'ï', 'Ù': 'ô', '˘': 'ù', '˚': 'û', '¸': 'ü',
+    'Á': 'ç', '¿': 'À', '¬': 'Â', '…': 'É', '«': 'Ç', 'í': '’',
+    'ì': '“', 'î': '”', '´': '«', 'ª': '»', '∞': '°', 'ñ': '–',
+    'ó': '—', 'ú': 'œ', 'Ä': '€'
+  };
+  return text.replace(/[‡‚ÈËÍÓÙÁÎÔ˘˚¸¿¬…«íìî´ª∞ñóúÄ]/g, (c) => map[c] || c);
+}
+
+function money(val) {
+  return (Number(val) || 0).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' });
+}
+
+function signedMoney(val) {
+  const n = Math.abs(Number(val) || 0) < 0.005 ? 0 : Number(val);
+  return `${n > 0 ? '+' : ''}${money(n)}`;
+}
+
+function hoursLabel(h) {
+  const m = Math.round((Number(h) || 0) * 60);
+  return `${Math.floor(m / 60)} h${m % 60 ? ' ' + String(m % 60).padStart(2, '0') : ''}`;
+}
+
+function calcDuration(a, b) {
+  if (!a || !b) return 0;
+  const [h1, m1] = a.split(':').map(Number);
+  const [h2, m2] = b.split(':').map(Number);
+  let diff = (h2 * 60 + m2) - (h1 * 60 + m1);
+  if (diff < 0) diff += 1440;
+  return Math.max(0, diff / 60);
+}
+
+function addMonths(ym, count) {
+  const [y, m] = ym.split('-').map(Number);
+  const d = new Date(y, m - 1 + count, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function monthOf(d) { return (d || '').slice(0, 7); }
+
+function isoDate(d = new Date()) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function plusDays(v, n) {
+  const d = new Date(`${v}T12:00:00`);
+  d.setDate(d.getDate() + n);
+  return isoDate(d);
+}
+
+function mondayOf(v) {
+  const d = new Date(`${v}T12:00:00`);
+  return plusDays(v, -((d.getDay() + 6) % 7));
+}
+
+function formatDateSlash(iso) {
+  if (!iso || !iso.includes('-')) return '';
+  const [y, m, d] = iso.split('-');
+  return `${d}/${m}/${y}`;
+}
+
+function getISOWeek(dateStr) {
+  if (!dateStr) return '';
+  const d = new Date(`${dateStr}T12:00:00`);
+  if (isNaN(d)) return '';
+  const target = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+  const dayNum = target.getUTCDay() || 7;
+  target.setUTCDate(target.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(target.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil((((target - yearStart) / 86400000) + 1) / 7);
+  return `Semaine ${weekNo}`;
+}
+
+function dateFR(v) {
+  return v ? new Date(`${v}T12:00:00`).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) : 'Date à renseigner';
+}
+
+function monthLabelFR(ym) {
+  return ym ? capitalizeFirst(new Date(`${ym}-01T12:00:00`).toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' })) : '—';
+}
+
+function monthOnlyLabelFR(ym) {
+  if (!ym || !ym.includes('-')) return '—';
+  return capitalizeFirst(new Date(`${ym}-01T12:00:00`).toLocaleDateString('fr-FR', { month: 'long' }));
+}
+
+function downloadBlob(name, blob) {
+  const a = document.createElement('a');
+  const url = URL.createObjectURL(blob);
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const tmp = document.createElement('textarea');
+    tmp.value = text;
+    document.body.appendChild(tmp);
+    tmp.select();
+    document.execCommand('copy');
+    tmp.remove();
+    return true;
+  }
+}
+
+/* =========================================
+   EMPILEMENT EN DOSSIERS :
+   - Mois en cours & dates futures : affichés directement
+   - Mois terminés de l'année en cours : dossier mois (sauf mode année seule)
+   - Années terminées : dossier année (avec sous-dossiers mois si multi-entrées, ou direct si année seule)
+   ========================================= */
+window.toggleArchiveFolder = (key) => {
+  if (openArchiveFolders.has(key)) openArchiveFolders.delete(key);
+  else openArchiveFolders.add(key);
+  renderAll(true);
+};
+
+function renderChronoFolders(scopeKey, entries, getYm, renderItem, emptyHtml = '<div class="empty">Aucun élément enregistré.</div>', yearOnlyForPastYears = false) {
+  if (!entries || !entries.length) return emptyHtml;
+
+  const nowYm = isoDate().slice(0, 7);
+  const curYear = nowYm.slice(0, 4);
+
+  const currentItems = [];
+  const curYearByMonth = new Map();
+  const pastYearDirect = new Map();
+  const pastYearByMonth = new Map();
+
+  for (const entry of entries) {
+    const rawYm = String(getYm(entry) || '').slice(0, 7);
+    const ym = /^\d{4}-\d{2}$/.test(rawYm) ? rawYm : nowYm;
+    const yr = ym.slice(0, 4);
+
+    if (ym >= nowYm) {
+      currentItems.push(entry);
+    } else if (yr === curYear) {
+      if (yearOnlyForPastYears) {
+        currentItems.push(entry);
+      } else {
+        if (!curYearByMonth.has(ym)) curYearByMonth.set(ym, []);
+        curYearByMonth.get(ym).push(entry);
+      }
+    } else if (yearOnlyForPastYears) {
+      if (!pastYearDirect.has(yr)) pastYearDirect.set(yr, []);
+      pastYearDirect.get(yr).push(entry);
+    } else {
+      if (!pastYearByMonth.has(yr)) pastYearByMonth.set(yr, new Map());
+      const mMap = pastYearByMonth.get(yr);
+      if (!mMap.has(ym)) mMap.set(ym, []);
+      mMap.get(ym).push(entry);
+    }
+  }
+
+  let html = '';
+
+  if (currentItems.length) {
+    html += currentItems.map(renderItem).join('');
+  }
+
+  if (!yearOnlyForPastYears) {
+    const sortedMonths = [...curYearByMonth.keys()].sort((a, b) => b.localeCompare(a));
+    for (const ym of sortedMonths) {
+      const list = curYearByMonth.get(ym);
+      const fKey = `${scopeKey}:m:${ym}`;
+      const isOpen = openArchiveFolders.has(fKey);
+      html += `
+        <div class="result" style="margin:10px 0;padding:12px 14px;">
+          <button type="button" onclick="toggleArchiveFolder('${esc(fKey)}')" style="width:100%;display:flex;justify-content:space-between;align-items:center;gap:10px;background:transparent;border:0;padding:0;color:inherit;cursor:pointer;text-align:left;font-weight:700;">
+            <span>📁 ${esc(monthLabelFR(ym))}</span>
+            <span class="muted" style="font-size:12.5px;font-weight:500;">${list.length} élément(s) · ${isOpen ? '▾ Fermer' : '▸ Ouvrir'}</span>
+          </button>
+          <div class="${isOpen ? 'mt-12' : 'hidden'}">
+            ${list.map(renderItem).join('')}
+          </div>
+        </div>`;
+    }
+
+    const sortedYears = [...pastYearByMonth.keys()].sort((a, b) => b.localeCompare(a));
+    for (const yr of sortedYears) {
+      const mMap = pastYearByMonth.get(yr);
+      const yMonths = [...mMap.keys()].sort((a, b) => b.localeCompare(a));
+      const yCount = yMonths.reduce((acc, k) => acc + mMap.get(k).length, 0);
+      const yKey = `${scopeKey}:y:${yr}`;
+      const yOpen = openArchiveFolders.has(yKey);
+
+      const subHtml = yMonths.map((ym) => {
+        const list = mMap.get(ym);
+        const mKey = `${scopeKey}:ym:${ym}`;
+        const mOpen = openArchiveFolders.has(mKey);
+        return `
+          <div class="result" style="margin:8px 0 0;padding:10px 12px;background:rgba(255,255,255,0.02);">
+            <button type="button" onclick="toggleArchiveFolder('${esc(mKey)}')" style="width:100%;display:flex;justify-content:space-between;align-items:center;gap:10px;background:transparent;border:0;padding:0;color:inherit;cursor:pointer;text-align:left;font-weight:600;">
+              <span>📂 ${esc(monthOnlyLabelFR(ym))} ${esc(yr)}</span>
+              <span class="muted" style="font-size:12px;font-weight:500;">${list.length} élément(s) · ${mOpen ? '▾ Fermer' : '▸ Ouvrir'}</span>
+            </button>
+            <div class="${mOpen ? 'mt-8' : 'hidden'}">
+              ${list.map(renderItem).join('')}
+            </div>
+          </div>`;
+      }).join('');
+
+      html += `
+        <div class="result" style="margin:12px 0;padding:12px 14px;border-color:rgba(240,190,149,0.25);">
+          <button type="button" onclick="toggleArchiveFolder('${esc(yKey)}')" style="width:100%;display:flex;justify-content:space-between;align-items:center;gap:10px;background:transparent;border:0;padding:0;color:inherit;cursor:pointer;text-align:left;font-weight:700;">
+            <span>🗂️ Année ${esc(yr)}</span>
+            <span class="tag peach">${yCount} élément(s) · ${yOpen ? '▾ Fermer' : '▸ Ouvrir'}</span>
+          </button>
+          <div class="${yOpen ? 'mt-8' : 'hidden'}">
+            ${subHtml}
+          </div>
+        </div>`;
+    }
+  } else {
+    const sortedYears = [...pastYearDirect.keys()].sort((a, b) => b.localeCompare(a));
+    for (const yr of sortedYears) {
+      const list = pastYearDirect.get(yr);
+      const yKey = `${scopeKey}:y:${yr}`;
+      const yOpen = openArchiveFolders.has(yKey);
+
+      html += `
+        <div class="result" style="margin:10px 0;padding:12px 14px;border-color:rgba(240,190,149,0.25);">
+          <button type="button" onclick="toggleArchiveFolder('${esc(yKey)}')" style="width:100%;display:flex;justify-content:space-between;align-items:center;gap:10px;background:transparent;border:0;padding:0;color:inherit;cursor:pointer;text-align:left;font-weight:700;">
+            <span>🗂️ Année ${esc(yr)}</span>
+            <span class="tag peach">${list.length} élément(s) · ${yOpen ? '▾ Fermer' : '▸ Ouvrir'}</span>
+          </button>
+          <div class="${yOpen ? 'mt-12' : 'hidden'}">
+            ${list.map(renderItem).join('')}
+          </div>
+        </div>`;
+    }
+  }
+
+  return html || emptyHtml;
+}
+
+/* =========================================
+   AUTHENTIFICATION, INSCRIPTION PAR INVITATION & RÔLES
+   ========================================= */
+window.authTab = (tab) => {
+  const isReg = tab === 'register';
+  if ($('panel-auth-login')) $('panel-auth-login').classList.toggle('hidden', isReg);
+  if ($('panel-auth-register')) $('panel-auth-register').classList.toggle('hidden', !isReg);
+  if ($('tab-auth-login')) $('tab-auth-login').classList.toggle('active', !isReg);
+  if ($('tab-auth-register')) $('tab-auth-register').classList.toggle('active', isReg);
+  if ($('authSub')) $('authSub').textContent = isReg ? 'INSCRIPTION' : 'CONNEXION';
+  if ($('loginError')) $('loginError').textContent = '';
+  if ($('registerError')) $('registerError').textContent = '';
+};
+
+function checkUrlInvite() {
+  const params = new URLSearchParams(window.location.search);
+  const code = (params.get('invite') || '').trim().toUpperCase();
+  if (code) {
+    authTab('register');
+    if ($('regCode')) $('regCode').value = code;
+  }
+}
+checkUrlInvite();
+
+$('loginForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('loginError').textContent = '';
+  try {
+    await auth.signInWithEmailAndPassword($('loginEmail').value.trim(), $('loginPass').value);
+  } catch {
+    $('loginError').textContent = 'E-mail ou mot de passe incorrect.';
+  }
+});
+
+$('registerForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('registerError').textContent = '';
+
+  const rawCode = $('regCode').value.trim().toUpperCase();
+  const email = $('regEmail').value.trim();
+  const pass = $('regPass').value;
+  const passConfirm = $('regPassConfirm').value;
+
+  if (pass.length < 6) {
+    $('registerError').textContent = 'Le mot de passe doit contenir au moins 6 caractères.';
+    return;
+  }
+  if (pass !== passConfirm) {
+    $('registerError').textContent = 'Les deux mots de passe ne correspondent pas.';
+    return;
+  }
+
+  $('registerBtn').disabled = true;
+  try {
+    const check = await checkInviteCode(rawCode);
+    if (!check.valid) {
+      $('registerError').textContent = check.reason;
+      return;
+    }
+
+    isRegistering = true;
+    const cred = await auth.createUserWithEmailAndPassword(email, pass);
+    currentUser = cred.user;
+    await createUserProfileWithInvite(cred.user.uid, email, check.code);
+    await consumeInviteCode(check.code, cred.user.uid, email);
+
+    if (window.location.search.includes('invite=')) {
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
+
+    e.target.reset();
+    isRegistering = false;
+    $('authScreen').classList.add('hidden');
+    $('appShell').classList.remove('hidden');
+    await initApp();
+  } catch (err) {
+    isRegistering = false;
+    console.error(err);
+    const code = err?.code || '';
+    if (code === 'auth/email-already-in-use') {
+      $('registerError').textContent = 'Cette adresse e-mail est déjà utilisée.';
+    } else if (code === 'auth/invalid-email') {
+      $('registerError').textContent = 'Adresse e-mail invalide.';
+    } else if (code === 'auth/weak-password') {
+      $('registerError').textContent = 'Mot de passe trop faible (6 caractères minimum).';
+    } else {
+      $('registerError').textContent = `Erreur lors de l'inscription : ${err.message || err}`;
+    }
+  } finally {
+    $('registerBtn').disabled = false;
+  }
+});
+
+$('logoutBtn').addEventListener('click', () => auth.signOut());
+
+auth.onAuthStateChanged(async (user) => {
+  if (isRegistering) return;
+  currentUser = user;
+  if (user) {
+    $('authScreen').classList.add('hidden');
+    $('appShell').classList.remove('hidden');
+    await initApp();
+  } else {
+    $('appShell').classList.add('hidden');
+    $('authScreen').classList.remove('hidden');
+    checkUrlInvite();
+  }
+});
+
+function applyRoleUI() {
+  const admin = isAdmin();
+  const roleLabel = admin ? 'Administrateur' : 'Utilisateur';
+  if ($('accountEmail')) $('accountEmail').textContent = userProfile.email || '—';
+  if ($('accountRole')) $('accountRole').textContent = roleLabel;
+  if ($('accountRoleBadge')) $('accountRoleBadge').textContent = roleLabel;
+  if ($('accountUid')) $('accountUid').value = userProfile.uid || '';
+  if ($('planImportCard')) $('planImportCard').classList.toggle('hidden', !admin);
+  if ($('planMemberNotice')) $('planMemberNotice').classList.toggle('hidden', admin);
+  if ($('docAdminCard')) $('docAdminCard').classList.toggle('hidden', !admin);
+  if ($('deleteAllDocsBtn')) $('deleteAllDocsBtn').classList.toggle('hidden', !admin);
+  if ($('adminInvitesCard')) $('adminInvitesCard').classList.toggle('hidden', !admin);
+}
+
+/* =========================================
+   MON COMPTE : ONGLETS & MODIFICATION MOT DE PASSE
+   ========================================= */
+window.accountTab = (tab) => {
+  ['profile', 'password'].forEach((k) => {
+    const panel = $('panel-account-' + k);
+    const btn = $('tab-account-' + k);
+    if (panel) panel.classList.toggle('hidden', k !== tab);
+    if (btn) btn.classList.toggle('active', k === tab);
+  });
+  if ($('passwordMsg')) {
+    $('passwordMsg').textContent = '';
+    $('passwordMsg').style.color = '';
+  }
+};
+
+if ($('passwordForm')) {
+  $('passwordForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const msg = $('passwordMsg');
+    msg.textContent = '';
+    msg.style.color = 'var(--danger-txt)';
+
+    const curPass = $('curPass').value;
+    const newPass = $('newPass').value;
+    const newPassConfirm = $('newPassConfirm').value;
+
+    if (newPass.length < 6) {
+      msg.textContent = 'Le nouveau mot de passe doit contenir au moins 6 caractères.';
+      return;
+    }
+    if (newPass !== newPassConfirm) {
+      msg.textContent = 'Les deux nouveaux mots de passe ne correspondent pas.';
+      return;
+    }
+    if (curPass === newPass) {
+      msg.textContent = 'Le nouveau mot de passe doit être différent de l’actuel.';
+      return;
+    }
+
+    $('savePassBtn').disabled = true;
+    try {
+      const cred = firebase.auth.EmailAuthProvider.credential(currentUser.email, curPass);
+      await currentUser.reauthenticateWithCredential(cred);
+      await currentUser.updatePassword(newPass);
+      e.target.reset();
+      msg.style.color = 'var(--peach)';
+      msg.textContent = '✓ Mot de passe mis à jour avec succès.';
+    } catch (err) {
+      console.error(err);
+      const code = err?.code || '';
+      if (code === 'auth/wrong-password' || code === 'auth/invalid-credential' || code === 'auth/invalid-login-credentials') {
+        msg.textContent = 'Le mot de passe actuel est incorrect.';
+      } else if (code === 'auth/weak-password') {
+        msg.textContent = 'Mot de passe trop faible (6 caractères minimum).';
+      } else if (code === 'auth/too-many-requests') {
+        msg.textContent = 'Trop de tentatives. Réessaie dans quelques instants.';
+      } else if (code === 'auth/requires-recent-login') {
+        msg.textContent = 'Déconnecte-toi puis reconnecte-toi avant de modifier ton mot de passe.';
+      } else {
+        msg.textContent = `Erreur : ${err.message || err}`;
+      }
+    } finally {
+      $('savePassBtn').disabled = false;
+    }
+  });
+}
+
+if ($('copyUidBtn')) {
+  $('copyUidBtn').addEventListener('click', async () => {
+    const uid = $('accountUid').value;
+    if (!uid) return;
+    await copyText(uid);
+    $('copyUidBtn').textContent = '✓ UID copié';
+    setTimeout(() => { $('copyUidBtn').textContent = "Copier l'UID"; }, 1800);
+  });
+}
+
+/* =========================================
+   GESTION DES INVITATIONS (ADMINS)
+   ========================================= */
+function buildInviteUrl(code) {
+  return `${window.location.origin}${window.location.pathname}?invite=${encodeURIComponent(code)}`;
+}
+
+if ($('inviteForm')) {
+  $('inviteForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!isAdmin()) return;
+    $('createInviteBtn').disabled = true;
+    $('inviteStatus').textContent = 'Génération du code en cours...';
+    try {
+      const created = await createInvite($('inviteNote').value);
+      invites = await getInvites();
+      e.target.reset();
+      $('inviteStatus').textContent = `✓ Code ${created.code} créé.`;
+      renderInvites();
+    } catch (err) {
+      console.error(err);
+      $('inviteStatus').textContent = `Erreur : ${err.message || err}`;
+    } finally {
+      $('createInviteBtn').disabled = false;
+    }
+  });
+}
+
+if ($('refreshInvitesBtn')) {
+  $('refreshInvitesBtn').addEventListener('click', async () => {
+    if (!isAdmin()) return;
+    $('refreshInvitesBtn').disabled = true;
+    try {
+      invites = await getInvites();
+      renderInvites();
+    } catch (err) {
+      console.error(err);
+      alert('Impossible de rafraîchir les invitations.');
+    } finally {
+      $('refreshInvitesBtn').disabled = false;
+    }
+  });
+}
+
+window.copyInviteLink = async (code, btn) => {
+  await copyText(buildInviteUrl(code));
+  if (btn) {
+    const old = btn.textContent;
+    btn.textContent = '✓ Lien copié';
+    setTimeout(() => { btn.textContent = old; }, 1800);
+  }
+};
+
+window.copyInviteCode = async (code, btn) => {
+  await copyText(code);
+  if (btn) {
+    const old = btn.textContent;
+    btn.textContent = '✓ Code copié';
+    setTimeout(() => { btn.textContent = old; }, 1800);
+  }
+};
+
+window.revokeInvite = async (code) => {
+  if (!isAdmin()) return;
+  if (!confirm(`Supprimer le code d'invitation ${code} ?`)) return;
+  try {
+    await deleteInvite(code);
+    invites = await getInvites();
+    renderInvites();
+  } catch (err) {
+    console.error(err);
+    alert(`Erreur lors de la suppression : ${err.message || err}`);
+  }
+};
+
+function renderInvites() {
+  if (!$('inviteList')) return;
+  if (!isAdmin()) {
+    $('inviteList').innerHTML = '';
+    return;
+  }
+  const activeCount = invites.filter((x) => !x.used).length;
+  if ($('inviteCountBadge')) $('inviteCountBadge').textContent = `${activeCount} actif(s) / ${invites.length}`;
+  $('inviteList').innerHTML = invites.length
+    ? invites.map((inv) => {
+        const usedInfo = inv.used
+          ? `Utilisé par ${esc(inv.usedByEmail || inv.usedBy || 'un membre')}${inv.usedAt ? ' le ' + new Date(inv.usedAt).toLocaleDateString('fr-FR') : ''}`
+          : `Créé le ${inv.createdAt ? new Date(inv.createdAt).toLocaleDateString('fr-FR') : '—'}`;
+        return `
+          <div class="result" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+            <div>
+              <span class="tag ${inv.used ? '' : 'peach'}" style="margin-right:8px;">${inv.used ? 'Utilisé' : 'Disponible'}</span>
+              <b style="font-family:monospace;letter-spacing:0.06em;">${esc(inv.code)}</b>
+              ${inv.note ? ` · <span>${esc(inv.note)}</span>` : ''}
+              <br><small class="muted">${usedInfo}</small>
+            </div>
+            <div class="actions">
+              ${!inv.used ? `<button type="button" class="primary" onclick="copyInviteLink('${esc(inv.code)}', this)">Copier le lien</button>` : ''}
+              ${!inv.used ? `<button type="button" onclick="copyInviteCode('${esc(inv.code)}', this)">Copier le code</button>` : ''}
+              <button type="button" class="danger" onclick="revokeInvite('${esc(inv.code)}')">${inv.used ? 'Supprimer' : 'Révoquer'}</button>
+            </div>
+          </div>`;
+      }).join('')
+    : '<div class="empty">Aucun code d’invitation généré pour le moment.</div>';
+}
+
+/* =========================================
+   NAVIGATION
+   ========================================= */
+window.goToPage = (pageId) => {
+  document.querySelectorAll('.page').forEach((sec) => sec.classList.add('hidden'));
+  const target = $(pageId);
+  if (target) target.classList.remove('hidden');
+  document.querySelectorAll('#nav button').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.page === pageId);
+  });
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+  renderAll();
+};
+
+document.querySelectorAll('#nav button').forEach((b) => b.addEventListener('click', () => goToPage(b.dataset.page)));
+document.querySelectorAll('[data-go]').forEach((b) => b.addEventListener('click', () => goToPage(b.dataset.go)));
+
+function renderAll(skipCmp = false) {
+  renderWeek();
+  renderDashSalary();
+  renderAnnual();
+  renderPlanPdfs();
+  renderCalendar();
+  renderTimes();
+  renderSalary();
+  renderDocs();
+  renderAdminDocs();
+  renderSites();
+  listDaily29();
+  renderCibtp();
+  renderPayslips();
+  claimRender();
+  renderInvites();
+  syncPointage();
+  updateSettingsPreview();
+  if (!skipCmp && $('cmpMonth')?.value && !$('salary')?.classList.contains('hidden') && !$('panel-compare')?.classList.contains('hidden')) {
+    cmpLoad();
+  }
+}
+
+/* =========================================
+   CALCULS PAIE :
+   - Heures, majoration de nuit, absences et base = MOIS M
+   - Indemnités de déplacement (GD & Repas) = REPORT M+1 (acquises en M-1)
+   ========================================= */
+function isUnpaidAbsence(x) {
+  return x?.type === 'Absence non rémunérée' || Number(x?.absenceHours) > 0;
+}
+
+function getAbsenceHours(x) {
+  if (!isUnpaidAbsence(x)) return 0;
+  const h = Number(x.absenceHours);
+  return Number.isFinite(h) && h > 0 ? h : 7;
+}
+
+function nightHours15(x) {
+  if (['Congé', 'Repos', 'Absence non rémunérée'].includes(x.type)) return 0;
+  const spans = ['Jour', 'Samedi', 'Dimanche / férié'].includes(x.type) && x.amStart
+    ? [[x.amStart, x.amEnd], [x.pmStart, x.pmEnd]]
+    : [[x.start, x.end]];
+  let mins = 0;
+  for (const [a, b] of spans) {
+    if (!a || !b) continue;
+    const toMin = (t) => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
+    let u = toMin(a), z = toMin(b);
+    if (z < u) z += 1440;
+    for (let k = u; k < z; k++) {
+      if (k % 1440 < 360 || k % 1440 >= 1320) mins++;
+    }
+  }
+  return mins / 60;
+}
+
+function calcMonthHours(ym) {
+  const rows = items.filter((x) => x.kind === 'time' && monthOf(x.date) === ym);
+  let workedHours = 0;
+  let overtimeHours = 0;
+  let nightHours = 0;
+  let absenceHours = 0;
+  const workedDates = new Set();
+
+  for (const x of rows) {
+    if (isUnpaidAbsence(x)) {
+      absenceHours += getAbsenceHours(x);
+      continue;
+    }
+    if (['Congé', 'Repos'].includes(x.type)) continue;
+    const h = Number(x.hours) || 0;
+    const ot = Math.min(h, Math.max(0, Number(x.overtimeHours) || 0));
+    workedHours += h;
+    overtimeHours += ot;
+    nightHours += nightHours15(x);
+    if (h > 0) workedDates.add(x.date);
+  }
+
+  const normalHours = Math.max(0, workedHours - overtimeHours);
+  const paidHours = Math.max(0, 151.67 - absenceHours);
+
+  return {
+    workedDays: workedDates.size,
+    normalHours,
+    overtimeHours,
+    nightHours,
+    absenceHours,
+    workedHours,
+    paidHours
+  };
+}
+
+// Déplacements : règle M+1 en dur (les déplacements d'un mois M sont payés sur le bulletin M+1)
+function calcIndemnities(payMonth) {
+  const prev = addMonths(payMonth, -1);
+  const manual = items.find((x) => x.kind === 'gd21month' && x.month === prev);
+  const legacy = items.filter((x) => x.kind === 'gd' && x.payMonth === payMonth);
+  const t = items.filter((x) => x.kind === 'time' && monthOf(x.date) === prev && !isUnpaidAbsence(x));
+
+  let days = 0, meals = 0, source = 'pointages';
+  if (manual) {
+    days = Number(manual.days) || 0;
+    meals = Number(manual.meals) || 0;
+    source = 'total mensuel';
+  } else if (legacy.length) {
+    days = legacy.reduce((n, x) => n + Number(x.days || 0), 0);
+    meals = legacy.reduce((n, x) => n + Number(x.meals || 0), 0);
+    source = 'ancien récapitulatif';
+  } else {
+    const byDate = new Map();
+    for (const x of t) {
+      const a = byDate.get(x.date) || [false, false];
+      byDate.set(x.date, [a[0] || x.gd21 === true, a[1] || x.meal21 === true]);
+    }
+    for (const a of byDate.values()) { days += Number(a[0]); meals += Number(a[1]); }
+  }
+  const gdRateVal = Number(settings.gdRate) || 0;
+  const mealRateVal = Number(settings.mealRate) || 0;
+  return {
+    workMonth: prev,
+    payMonth,
+    days,
+    meals,
+    source,
+    gd: days * gdRateVal,
+    meal: meals * mealRateVal,
+    total: days * gdRateVal + meals * mealRateVal
+  };
+}
+
+// Paie du mois M : base M − absences M + majoration nuit M + déplacements acquis en M-1
+function calcPay(payMonth) {
+  const prev = addMonths(payMonth, -1);
+  const tPrev = items.filter((x) => x.kind === 'time' && monthOf(x.date) === prev);
+  const curHours = calcMonthHours(payMonth);
+  const prevHours = calcMonthHours(prev);
+  const rate = Number(settings.rate) || 0;
+
+  const baseFull = 151.67 * rate;
+  const absenceDeduction = curHours.absenceHours * rate;
+  const base = Math.max(0, baseFull - absenceDeduction);
+  const night = curHours.nightHours * rate * ((Number(settings.nightRate) || 0) / 100);
+  const routeH = tPrev.reduce((n, x) => n + (Number(x.routeHours) || 0), 0);
+  const ind = calcIndemnities(payMonth);
+
+  return {
+    prev,
+    h: curHours.workedHours,
+    curHours,
+    prevHours,
+    baseFull,
+    absenceHours: curHours.absenceHours,
+    absenceDeduction,
+    base,
+    night,
+    routeH,
+    potentialRoute: routeH * rate * 0.5,
+    ind,
+    gdTotal: ind.gd + ind.meal,
+    gross: base + night
+  };
+}
+
+function dailyNetMap(rows) {
+  const map = new Map();
+  const rate = Number(settings.rate) || 0;
+  const nr = (Number(settings.nightRate) || 0) / 100;
+  for (const x of rows) {
+    if (isUnpaidAbsence(x) || !(Number(x.hours) > 0)) continue;
+    const d = map.get(x.date) || { hours: 0, night: 0, gd: false, meal: false };
+    d.hours += Number(x.hours);
+    d.night += nightHours15(x);
+    d.gd = d.gd || x.gd21 === true;
+    d.meal = d.meal || x.meal21 === true;
+    map.set(x.date, d);
+  }
+  for (const d of map.values()) {
+    d.fees = (d.gd ? Number(settings.gdRate) : 0) + (d.meal ? Number(settings.mealRate) : 0);
+    d.extra = d.night * rate * nr * 0.75 + d.fees;
+    d.net = d.hours * rate * 0.75 + d.extra;
+  }
+  return map;
+}
+
+/* =========================================
+   ACCUEIL : SALAIRES, SEMAINE & COMPTEUR ANNUEL
+   ========================================= */
+function renderDashSalary() {
+  const now = new Date();
+  const ym = isoDate(now).slice(0, 7);
+  const mLabel = now.toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' });
+  $('heroDate').textContent = `Suivi personnel • ${capitalizeFirst(mLabel)}`;
+  $('timesMonthTag').textContent = capitalizeFirst(mLabel);
+
+  [[ym, 'dashNights', 'lastTrack', 'payTitle24', 'payDetail24'],
+   [addMonths(ym, 1), 'dashNext21', 'dashNextNote21', 'nextTitle24', 'nextDetail24']].forEach(([month, id, note, title, detail]) => {
+    const p = calcPay(month);
+    const absRow = p.absenceHours > 0
+      ? `<div class="salary24line" style="color:var(--danger-txt);"><span>Retenue absences non rémunérées (${hoursLabel(p.absenceHours)})</span><b>− ${money(p.absenceDeduction * 0.75)}</b></div>`
+      : '';
+    $(title).textContent = `Paie de ${monthLabelFR(month)}`;
+    $(id).textContent = money(p.gross * 0.75 + p.gdTotal);
+    $(note).textContent = `Heures & nuit de ${monthLabelFR(month)} · Déplacements de ${monthLabelFR(p.prev)} (${p.ind.source})`;
+    $(detail).innerHTML = `
+      <div class="salary24line"><span>Salaire de base net estimé (${money(p.baseFull)} brut)</span><b>${money(p.baseFull * 0.75)}</b></div>
+      ${absRow}
+      <div class="salary24line"><span>Majoration de nuit M nette estimée (${money(p.night)} brut)</span><b>${money(p.night * 0.75)}</b></div>
+      <div class="salary24line"><span>Grand déplacement M-1 (${p.ind.days} j) — hors brut</span><b>${money(p.ind.gd)}</b></div>
+      <div class="salary24line"><span>Repas M-1 (${p.ind.meals}) — hors brut</span><b>${money(p.ind.meal)}</b></div>
+    `;
+  });
+}
+
+function annualYear() {
+  const d = new Date();
+  return d.getFullYear() - (d.getMonth() < 9 ? 1 : 0) + annualOffset;
+}
+
+function renderAnnual() {
+  const y = annualYear();
+  const start = `${y}-10-01`, end = `${y + 1}-09-30`;
+  const a = (settings.annualPeriods || {})[y] || {};
+  const goal = Number(settings.annualTarget) || 1607;
+  const known = a.base != null && a.date >= start && a.date <= end;
+
+  const t = items.filter((x) =>
+    x.kind === 'time' &&
+    x.date >= start &&
+    x.date <= end &&
+    (!known || x.date > a.date) &&
+    !['Congé', 'Repos', 'Maladie', 'Absence non rémunérée'].includes(x.type) &&
+    !isUnpaidAbsence(x)
+  );
+  const h = (known ? Number(a.base) : 0) + t.reduce((n, x) => n + (Number(x.hours) || 0), 0);
+  const pct = (h / goal) * 100;
+
+  $('annualPeriod').textContent = `Oct. ${y} — Sept. ${y + 1}`;
+  $('annualTotal').textContent = hoursLabel(h);
+  $('annualGoal').textContent = hoursLabel(goal);
+  $('annualPct').textContent = `${pct.toLocaleString('fr-FR', { maximumFractionDigits: 1 })} %`;
+  $('annualArc').setAttribute('stroke-dasharray', `${Math.min(1, h / goal) * 320.44} 320.44`);
+  $('annualExtra').textContent = known ? hoursLabel(Math.max(0, h - goal)) : '—';
+  $('annualNote').textContent = known
+    ? `Cumul de référence au ${a.date.split('-').reverse().join('/')} + pointages ultérieurs.`
+    : 'Suivi partiel : ajoute ton cumul officiel dans les réglages ci-dessous pour estimer les heures au-delà du seuil.';
+
+  $('annualTarget').value = goal;
+  $('annualBase').value = a.base ?? '';
+  $('annualDate').value = a.date ?? '';
+
+  const weeks = {};
+  items.filter((x) => x.kind === 'time' && !isUnpaidAbsence(x)).forEach((x) => {
+    const d = new Date(`${x.date}T12:00:00Z`);
+    d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
+    const k = d.toISOString().slice(0, 10);
+    weeks[k] = (weeks[k] || 0) + (Number(x.hours) || 0);
+  });
+  const over = Object.entries(weeks).filter(([, wh]) => wh > 46).map(([k, wh]) => `${k} : ${hoursLabel(wh)}`);
+  $('v15Limits').textContent = over.length ? `⚠️ Dépassement > 46 h : ${over.join(' ; ')}` : '✓ Aucun dépassement de 46 h dans les pointages saisis.';
+}
+
+$('annualPrev').addEventListener('click', () => { annualOffset--; renderAnnual(); });
+$('annualNext').addEventListener('click', () => { annualOffset++; renderAnnual(); });
+$('annualNow').addEventListener('click', () => { annualOffset = 0; renderAnnual(); });
+$('annualForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const y = annualYear();
+  const b = $('annualBase').value, d = $('annualDate').value;
+  if ((b !== '' && !d) || (d && b === '') || (d && (d < `${y}-10-01` || d > `${y + 1}-09-30`))) {
+    alert('Renseigne un cumul et une date dans la période, ou laisse les deux vides.');
+    return;
+  }
+  settings.annualTarget = Number($('annualTarget').value) || 1607;
+  settings.annualPeriods = { ...(settings.annualPeriods || {}), [y]: b === '' ? {} : { base: Number(b), date: d } };
+  await saveSettingsToStorage(settings);
+  renderAnnual();
+  alert('Compteur annuel enregistré.');
+});
+
+function renderWeek() {
+  const base = new Date();
+  base.setHours(12, 0, 0, 0);
+  base.setDate(base.getDate() - ((base.getDay() + 6) % 7) + weekOffset * 7);
+  const days = Array.from({ length: 7 }, (_, i) => { const d = new Date(base); d.setDate(d.getDate() + i); return d; });
+
+  const rangeLabel = `${days[0].toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })} – ${days[6].toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' })}`;
+  $('weekLabel').textContent = `${days[0].toLocaleDateString('fr-FR')} – ${days[6].toLocaleDateString('fr-FR')}`;
+  $('activityWeek').textContent = rangeLabel;
+  $('activityStatus').textContent = weekOffset === 0 ? 'Semaine actuelle' : 'Cliquer pour revenir à aujourd’hui';
+
+  const t = items.filter((x) => x.kind === 'time' && x.date >= isoDate(days[0]) && x.date <= isoDate(days[6]));
+  const worked = t.filter((x) => !isUnpaidAbsence(x));
+  const totalH = worked.reduce((a, x) => a + (Number(x.hours) || 0), 0);
+  const count = new Set(worked.filter((x) => Number(x.hours) > 0).map((x) => x.date)).size;
+  const nights = new Set(worked.filter((x) => x.type === 'Nuit').map((x) => x.date)).size;
+  const dayShifts = new Set(worked.filter((x) => x.type === 'Jour').map((x) => x.date)).size;
+  const sites = [...new Set(worked.map((x) => x.site).filter(Boolean))];
+
+  const dMap = dailyNetMap(worked);
+  const vals = [...dMap.values()];
+  const gdCount = vals.filter((x) => x.gd).length;
+  const mealCount = vals.filter((x) => x.meal).length;
+
+  $('dashHours').textContent = hoursLabel(totalH);
+  $('lastHours').textContent = t.length ? 'Cumul de la semaine' : 'Aucun pointage';
+  $('dashNightCount').textContent = `${count} jour${count > 1 ? 's' : ''}`;
+  $('dashDayCount').textContent = `${dayShifts} de jour · ${nights} de nuit`;
+  $('weekFees25').textContent = vals.length ? `${gdCount} GD · ${mealCount} repas · ${money(vals.reduce((n, x) => n + x.fees, 0))}` : '';
+  $('weekGain26').textContent = vals.length ? `Valeur nette estimée : ${money(vals.reduce((n, x) => n + x.net, 0))}` : '';
+  $('dashSite').textContent = sites.length === 1 ? sites[0] : sites.length ? `${sites.length} chantiers` : '—';
+  $('dashSiteNote').textContent = sites.join(' · ') || 'Aucun chantier renseigné';
+
+  $('weekGrid').innerHTML = days.map((d) => {
+    const key = isoDate(d);
+    const dayTimes = items.filter((x) => x.kind === 'time' && x.date === key);
+    const label = d.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' });
+    const info = dayTimes.length
+      ? esc(dayTimes.map((z) => isUnpaidAbsence(z) ? `Absence · ${hoursLabel(getAbsenceHours(z))}` : `${z.type} · ${hoursLabel(z.hours)}`).join(' / '))
+      : 'Non renseigné';
+    return `<button type="button" class="daycell ${dayTimes.length ? 'work' : ''}" data-date="${key}"><b>${label}</b><small>${info}</small></button>`;
+  }).join('');
+
+  document.querySelectorAll('.daycell').forEach((btn) => {
+    btn.addEventListener('click', () => { goToPage('times'); $('tDate').value = btn.dataset.date; routeDefaults19(); syncPointage(); });
+  });
+}
+
+$('prevWeek').addEventListener('click', () => { weekOffset--; renderWeek(); });
+$('nextWeek').addEventListener('click', () => { weekOffset++; renderWeek(); });
+$('activityPrev').addEventListener('click', () => { weekOffset--; renderWeek(); });
+$('activityNext').addEventListener('click', () => { weekOffset++; renderWeek(); });
+$('activityToday').addEventListener('click', () => { weekOffset = 0; renderWeek(); });
+
+/* =========================================
+   PLANNING COMMUN (100 % FIRESTORE) & AGENDA PERSONNALISÉ + BADGES GD/REPAS
+   ========================================= */
+window.planTab = (tab) => {
+  ['company', 'agenda'].forEach((k) => {
+    $('panel-plan-' + k).classList.toggle('hidden', k !== tab);
+    $('tab-plan-' + k).classList.toggle('active', k === tab);
+  });
+  if (tab === 'agenda') renderCalendar();
+};
+
+function updatePlanWeekNum() {
+  $('planWeekNum').value = getISOWeek($('planWeek').value);
+}
+$('planWeek').addEventListener('change', updatePlanWeekNum);
+
+$('planForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!isAdmin()) {
+    alert('Action réservée aux administrateurs.');
+    return;
+  }
+  const f = $('planFile').files[0];
+  if (!f) return;
+  if (f.size > 15 * 1024 * 1024) {
+    alert('Le fichier PDF dépasse 15 Mo. Compresse-le avant de le publier.');
+    return;
+  }
+
+  $('addPlanBtn').disabled = true;
+  $('planStatus').textContent = `Envoi de "${f.name}" sur Firestore en cours...`;
+
+  let pages = 0;
+  try {
+    if (window.pdfjsLib) {
+      const pdf = await pdfjsLib.getDocument({ data: await f.arrayBuffer() }).promise;
+      pages = pdf.numPages || 0;
+    }
+  } catch (pdfErr) {
+    console.warn('Lecture du nombre de pages impossible :', pdfErr);
+  }
+
+  try {
+    const weekStart = $('planWeek').value;
+    const weekLabel = getISOWeek(weekStart);
+
+    const created = await publishSharedPlanning({
+      weekStart,
+      weekLabel,
+      fileName: f.name,
+      pages,
+      file: f
+    });
+
+    sharedPlannings = await getSharedPlannings();
+    e.target.reset();
+    $('planWeek').value = plusDays(mondayOf(isoDate()), 7);
+    updatePlanWeekNum();
+    $('planStatus').textContent = `✓ ${weekLabel} publiée pour toute l'équipe.`;
+    renderPlanPdfs();
+    await openPlanPdf(created.id);
+  } catch (err) {
+    console.error(err);
+    $('planStatus').textContent = `Erreur de publication : ${err.message || err}`;
+  } finally {
+    $('addPlanBtn').disabled = false;
+  }
+});
+
+$('refreshPlansBtn').addEventListener('click', async () => {
+  $('refreshPlansBtn').disabled = true;
+  try {
+    sharedPlannings = await getSharedPlannings();
+    renderPlanPdfs();
+  } catch (err) {
+    console.error(err);
+    alert('Impossible de rafraîchir les plannings.');
+  } finally {
+    $('refreshPlansBtn').disabled = false;
+  }
+});
+
+window.openPlanPdf = async (id) => {
+  const plan = sharedPlannings.find((x) => x.id === id);
+  if (!plan) return;
+  const label = plan.weekLabel || getISOWeek(plan.weekStart) || 'Planning';
+
+  $('planViewerTitle').textContent = `${label} — ${plan.fileName || ''} (chargement...)`;
+  $('planViewerContent').innerHTML = '<div class="empty">Chargement du PDF en cours...</div>';
+  $('planViewer').classList.remove('hidden');
+  $('planViewer').scrollIntoView({ behavior: 'smooth' });
+
+  try {
+    const file = await getSharedPlanningFile(plan.id, plan.fileName || 'planning.pdf');
+    if (!file) {
+      $('planViewerContent').innerHTML = '<div class="empty">Fichier PDF introuvable sur le serveur.</div>';
+      return;
+    }
+    if (currentPlanPdfUrl) URL.revokeObjectURL(currentPlanPdfUrl);
+    currentPlanPdfUrl = URL.createObjectURL(file);
+    const pageUrl = `${currentPlanPdfUrl}#page=1&navpanes=0&view=FitH`;
+
+    $('planViewerTitle').textContent = `${label} — ${plan.fileName || ''}`;
+    $('planViewerContent').innerHTML = `<iframe class="preview-pdf" src="${pageUrl}"></iframe>`;
+    $('openPlanTabBtn').onclick = () => window.open(pageUrl, '_blank');
+  } catch (err) {
+    console.error(err);
+    $('planViewerContent').innerHTML = `<div class="empty">Erreur lors du chargement : ${esc(err.message || err)}</div>`;
+  }
+};
+
+window.downloadSharedPlan = async (id) => {
+  const plan = sharedPlannings.find((x) => x.id === id);
+  if (!plan) return;
+  try {
+    const file = await getSharedPlanningFile(plan.id, plan.fileName || 'planning.pdf');
+    if (!file) {
+      alert('Fichier PDF introuvable.');
+      return;
+    }
+    downloadBlob(plan.fileName || 'planning.pdf', file);
+  } catch (err) {
+    console.error(err);
+    alert(`Erreur lors du téléchargement : ${err.message || err}`);
+  }
+};
+
+window.deleteSharedPlan = async (id) => {
+  if (!isAdmin()) return;
+  const plan = sharedPlannings.find((x) => x.id === id);
+  if (!plan) return;
+  if (!confirm(`Supprimer le planning "${plan.weekLabel || plan.fileName}" pour toute l'équipe ?`)) return;
+  try {
+    await deleteSharedPlanning(plan);
+    $('planViewer').classList.add('hidden');
+    $('planViewerContent').innerHTML = '';
+    if (currentPlanPdfUrl) {
+      URL.revokeObjectURL(currentPlanPdfUrl);
+      currentPlanPdfUrl = null;
+    }
+    sharedPlannings = await getSharedPlannings();
+    renderPlanPdfs();
+  } catch (err) {
+    console.error(err);
+    alert(`Erreur lors de la suppression : ${err.message || err}`);
+  }
+};
+
+$('closePlanViewerBtn').addEventListener('click', () => {
+  $('planViewer').classList.add('hidden');
+  $('planViewerContent').innerHTML = '';
+  if (currentPlanPdfUrl) {
+    URL.revokeObjectURL(currentPlanPdfUrl);
+    currentPlanPdfUrl = null;
+  }
+});
+
+function renderPlanPdfs() {
+  const admin = isAdmin();
+  $('planCountBadge').textContent = sharedPlannings.length;
+  $('planPdfList').innerHTML = renderChronoFolders(
+    'plans',
+    sharedPlannings,
+    (plan) => plan.weekStart || (plan.createdAt ? isoDate(new Date(plan.createdAt)) : ''),
+    (plan) => {
+      const wLabel = plan.weekLabel || getISOWeek(plan.weekStart) || 'Planning';
+      return `
+        <div class="result" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin:6px 0;">
+          <div>
+            <span class="tag peach" style="margin-right:8px;">${esc(wLabel)}</span>
+            <b>Du ${esc(plan.weekStart ? plan.weekStart.split('-').reverse().join('/') : '—')}</b>
+            <br><small class="muted">${esc(plan.fileName)}${plan.pages ? ' · ' + plan.pages + ' page(s)' : ''}${plan.publishedBy ? ' · Publié par ' + esc(plan.publishedBy) : ''}</small>
+          </div>
+          <div class="actions">
+            <button type="button" class="primary" onclick="openPlanPdf('${esc(plan.id)}')">Consulter</button>
+            <button type="button" onclick="downloadSharedPlan('${esc(plan.id)}')">Télécharger PDF</button>
+            ${admin ? `<button type="button" class="danger" onclick="deleteSharedPlan('${esc(plan.id)}')">Supprimer</button>` : ''}
+          </div>
+        </div>`;
+    },
+    '<div class="empty">Aucun planning publié pour le moment.</div>'
+  );
+}
+
+/* Agenda personnalisé & Calendrier mensuel jours travaillés + déplacements */
+const AGENDA_CAT_LABELS = {
+  jour: 'Chantier Jour',
+  nuit: 'Chantier Nuit',
+  repos: 'Repos',
+  conge: 'Congé / RTT',
+  formation: 'Formation',
+  perso: 'Personnel'
+};
+
+function renderCalendar() {
+  const now = new Date();
+  const viewDate = new Date(now.getFullYear(), now.getMonth() + calOffset, 1, 12, 0, 0);
+  const year = viewDate.getFullYear();
+  const month = viewDate.getMonth();
+  const ym = `${year}-${String(month + 1).padStart(2, '0')}`;
+  $('calLabel').textContent = viewDate.toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' });
+
+  const firstDayIdx = (viewDate.getDay() + 6) % 7;
+  const gridStart = new Date(year, month, 1 - firstDayIdx, 12, 0, 0);
+  const todayStr = isoDate();
+
+  const events = items.filter((x) => x.kind === 'agenda');
+  const timesByDate = new Map();
+  items.filter((x) => x.kind === 'time').forEach((x) => {
+    const arr = timesByDate.get(x.date) || [];
+    arr.push(x);
+    timesByDate.set(x.date, arr);
+  });
+
+  const gdRateVal = Number(settings.gdRate) || 84;
+  const mealRateVal = Number(settings.mealRate) || 17;
+
+  const cells = [];
+  for (let i = 0; i < 42; i++) {
+    const d = new Date(gridStart);
+    d.setDate(gridStart.getDate() + i);
+    const key = isoDate(d);
+    const other = d.getMonth() !== month;
+    const dayEvents = events.filter((e) => e.date === key);
+    const dayTimes = timesByDate.get(key) || [];
+
+    const badges = [];
+    if (dayTimes.length) {
+      const hasAbs = dayTimes.some((x) => isUnpaidAbsence(x));
+      const workedH = dayTimes.filter((x) => !isUnpaidAbsence(x)).reduce((n, x) => n + (Number(x.hours) || 0), 0);
+      const hasNight = dayTimes.some((x) => x.type === 'Nuit' && !isUnpaidAbsence(x));
+      const hasConge = dayTimes.some((x) => x.type === 'Congé');
+      const hasRepos = dayTimes.some((x) => x.type === 'Repos');
+      const hasGD = dayTimes.some((x) => x.gd21 === true && !isUnpaidAbsence(x));
+      const hasMeal = dayTimes.some((x) => x.meal21 === true && !isUnpaidAbsence(x));
+
+      if (hasAbs) {
+        const ah = dayTimes.reduce((n, x) => n + getAbsenceHours(x), 0);
+        badges.push(`<span class="cal-badge" style="background:var(--danger-bg);color:var(--danger-txt);">Abs. ${hoursLabel(ah)}</span>`);
+      } else if (workedH > 0) {
+        const cls = hasNight ? 'cat-nuit' : 'cat-jour';
+        badges.push(`<span class="cal-badge ${cls}">${hasNight ? '☾' : '☀'} ${hoursLabel(workedH)}</span>`);
+      } else if (hasConge) {
+        badges.push('<span class="cal-badge cat-conge">Congé</span>');
+      } else if (hasRepos) {
+        badges.push('<span class="cal-badge cat-repos">Repos</span>');
+      }
+
+      if (hasGD && hasMeal) {
+        badges.push(`<span class="cal-badge" style="background:rgba(240,190,149,0.24);color:var(--peach);">GD + Repas</span>`);
+      } else if (hasGD) {
+        badges.push(`<span class="cal-badge" style="background:rgba(240,190,149,0.24);color:var(--peach);">GD · ${gdRateVal}€</span>`);
+      } else if (hasMeal) {
+        badges.push(`<span class="cal-badge" style="background:rgba(110,200,145,0.20);color:#9be8b8;">Repas · ${mealRateVal}€</span>`);
+      }
+    }
+
+    dayEvents.forEach((ev) => {
+      badges.push(`<span class="cal-badge cat-${esc(ev.cat || 'perso')}">${esc(ev.title)}</span>`);
+    });
+
+    cells.push(`
+      <button type="button" class="cal-cell ${other ? 'other-month' : ''} ${key === todayStr ? 'today' : ''} ${key === selectedCalDate ? 'selected' : ''}" onclick="selectCalDay('${key}')">
+        <span class="cal-num"><span>${d.getDate()}</span>${dayTimes.length ? '<span class="cal-dot" title="Pointage enregistré"></span>' : ''}</span>
+        ${badges.slice(0, 3).join('')}
+        ${badges.length > 3 ? `<small style="font-size:10px;">+${badges.length - 3}</small>` : ''}
+      </button>
+    `);
+  }
+  $('calGrid').innerHTML = cells.join('');
+
+  if ($('calMonthSummary')) {
+    const mh = calcMonthHours(ym);
+    const payMonth = addMonths(ym, 1);
+    const ind = calcIndemnities(payMonth);
+    const paid = items.some((x) => x.kind === 'payslip' && x.month === payMonth);
+    $('calMonthSummary').innerHTML = `
+      <div class="row" style="justify-content:space-between;align-items:center;">
+        <b>Bilan ${esc(monthLabelFR(ym))}</b>
+        <span class="tag ${paid ? '' : 'peach'}">${paid ? `Déplacements payés (bulletin ${esc(payMonth)})` : `Déplacements reportés en ${esc(monthLabelFR(payMonth))} (M+1)`}</span>
+      </div>
+      <p class="muted" style="margin:6px 0 0;font-size:13.5px;">
+        Heures (bulletin ${esc(ym)}) : <b style="color:var(--txt);">${mh.workedDays} j</b> (${hoursLabel(mh.workedHours)} · nuit : ${hoursLabel(mh.nightHours)}${mh.overtimeHours > 0 ? ' · H. supp. : ' + hoursLabel(mh.overtimeHours) : ''}${mh.absenceHours > 0 ? ' · absences : ' + hoursLabel(mh.absenceHours) : ''}) ·
+        Déplacements (bulletin ${esc(payMonth)}) : <b style="color:var(--peach);">${ind.days} GD (${money(ind.gd)}) + ${ind.meals} repas (${money(ind.meal)}) = ${money(ind.total)}</b> <small>(${esc(ind.source)})</small>
+      </p>
+    `;
+  }
+
+  const monthEvents = events.filter((e) => monthOf(e.date) === ym).sort((a, b) => a.date.localeCompare(b.date));
+  $('agendaList').innerHTML = monthEvents.length
+    ? monthEvents.map((ev) => `
+        <div class="result" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+          <div>
+            <span class="cal-badge cat-${esc(ev.cat || 'perso')}" style="width:auto;display:inline-block;margin-right:6px;">${esc(AGENDA_CAT_LABELS[ev.cat] || 'Événement')}</span>
+            <b style="text-transform:capitalize;">${esc(dateFR(ev.date))}</b> — <b>${esc(ev.title)}</b>
+            <br><small class="muted">${ev.start && ev.end ? `${esc(ev.start)}–${esc(ev.end)} · ` : ''}${esc(ev.site || '')}${ev.note ? ' · ' + esc(ev.note) : ''}</small>
+          </div>
+          <div class="actions">
+            <button type="button" onclick="agendaToPointage('${esc(ev.id)}')">→ Pointage</button>
+            <button type="button" class="danger" onclick="removeEntry('${esc(ev.id)}')">Supprimer</button>
+          </div>
+        </div>`).join('')
+    : '<div class="empty">Aucun événement personnalisé sur ce mois.</div>';
+}
+
+window.selectCalDay = (dateStr) => {
+  selectedCalDate = dateStr;
+  $('agDate').value = dateStr;
+  renderCalendar();
+  $('agTitle').focus();
+};
+
+$('calPrev').addEventListener('click', () => { calOffset--; renderCalendar(); });
+$('calNext').addEventListener('click', () => { calOffset++; renderCalendar(); });
+$('calToday').addEventListener('click', () => { calOffset = 0; selectedCalDate = isoDate(); $('agDate').value = selectedCalDate; renderCalendar(); });
+
+$('agendaForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  await saveItem({
+    kind: 'agenda',
+    date: $('agDate').value,
+    title: $('agTitle').value.trim(),
+    cat: $('agCat').value,
+    start: $('agStart').value,
+    end: $('agEnd').value,
+    site: $('agSite').value.trim(),
+    note: $('agNote').value.trim()
+  });
+  items = await getAllItems();
+  selectedCalDate = $('agDate').value;
+  e.target.reset();
+  $('agDate').value = selectedCalDate;
+  renderCalendar();
+});
+
+window.agendaToPointage = (id) => {
+  const ev = items.find((x) => x.id === id && x.kind === 'agenda');
+  if (!ev) return;
+  goToPage('times');
+  $('tDate').value = ev.date;
+  const typeMap = { jour: 'Jour', nuit: 'Nuit', repos: 'Repos', conge: 'Congé', formation: 'Jour', perso: 'Repos' };
+  $('tType').value = typeMap[ev.cat] || 'Jour';
+  $('tSite').value = ev.site || ev.title;
+  $('tNote').value = ev.note || '';
+  routeDefaults19();
+  if (ev.cat === 'nuit' && ev.start && ev.end) {
+    $('tStart').value = ev.start;
+    $('tEnd').value = ev.end;
+  }
+  syncPointage();
+};
+
+window.exportAgendaIcs = () => {
+  const evs = items.filter((x) => x.kind === 'agenda');
+  if (!evs.length) { alert('Ajoute au moins un événement dans ton agenda avant d’exporter.'); return; }
+  const cleanIcs = (s) => String(s || '').replace(/[\r\n]+/g, ' ').replace(/[,;]/g, ' ');
+  const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//MonEspacePro//Agenda//FR'];
+  evs.forEach((ev) => {
+    const d = ev.date.replace(/-/g, '');
+    lines.push('BEGIN:VEVENT');
+    lines.push(`UID:${ev.id}@monespacepro`);
+    if (ev.start && ev.end) {
+      const s = ev.start.replace(':', '') + '00';
+      const e = ev.end.replace(':', '') + '00';
+      const endDate = ev.end < ev.start ? plusDays(ev.date, 1).replace(/-/g, '') : d;
+      lines.push(`DTSTART:${d}T${s}`);
+      lines.push(`DTEND:${endDate}T${e}`);
+    } else {
+      lines.push(`DTSTART;VALUE=DATE:${d}`);
+      lines.push(`DTEND;VALUE=DATE:${plusDays(ev.date, 1).replace(/-/g, '')}`);
+    }
+    lines.push(`SUMMARY:${cleanIcs(ev.title)}`);
+    if (ev.site) lines.push(`LOCATION:${cleanIcs(ev.site)}`);
+    if (ev.note) lines.push(`DESCRIPTION:${cleanIcs(ev.note)}`);
+    lines.push('END:VEVENT');
+  });
+  lines.push('END:VCALENDAR');
+  downloadBlob(`mon-agenda-${isoDate()}.ics`, new Blob([lines.join('\r\n')], { type: 'text/calendar;charset=utf-8' }));
+};
+
+/* =========================================
+   POINTAGES, ABSENCES, HEURES SUPP., GAINS EN DIRECT & HISTORIQUE
+   ========================================= */
+function pointageData() {
+  const type = $('tType').value;
+  const absence = type === 'Absence non rémunérée';
+  const day = ['Jour', 'Samedi', 'Dimanche / férié'].includes(type);
+  const off = ['Congé', 'Repos', 'Absence non rémunérée'].includes(type);
+  const amStart = $('amStart').value, amEnd = $('amEnd').value, pmStart = $('pmStart').value, pmEnd = $('pmEnd').value;
+  const start = day ? amStart : $('tStart').value;
+  const end = day ? pmEnd : $('tEnd').value;
+  const absenceHours = absence ? Math.max(0, parseDecimal($('absHours')?.value, 0)) : 0;
+  const valid = absence
+    ? absenceHours > 0
+    : (off || (day ? Boolean(amStart && amEnd && pmStart && pmEnd && amStart <= amEnd && amEnd <= pmStart && pmStart <= pmEnd) : Boolean(start && end)));
+  const hours = off ? 0 : (day ? calcDuration(amStart, amEnd) + calcDuration(pmStart, pmEnd) : calcDuration(start, end));
+  const rawOvertime = off ? 0 : Math.max(0, parseDecimal($('tOvertime')?.value, 0));
+  const overtimeHours = Math.min(hours, rawOvertime);
+  const routeHours = off || $('tripMode201').value === 'none' ? 0 : (Number($('routeH').value) || 0) + (Number($('routeM').value) || 0) / 60;
+  return { type, absence, absenceHours, day, off, valid, hours, overtimeHours, start, end, amStart, amEnd, pmStart, pmEnd, routeHours };
+}
+
+function tripMode201() {
+  const mode = $('tripMode201').value;
+  const active = mode !== 'none';
+  $('tripFields201').classList.toggle('hidden', !active);
+  $('routeDirection19').value = mode === 'out' ? 'Aller chantier' : mode === 'back' ? 'Retour domicile' : mode === 'other' ? 'Autre' : '';
+  if (!active) {
+    $('routeH').value = 0; $('routeM').value = 0;
+    $('routeFrom').value = ''; $('routeTo19').value = '';
+  } else {
+    const d = new Date(`${$('tDate').value}T12:00:00`);
+    if (mode === 'back' && $('tType').value === 'Nuit' && $('tStart').value && $('tEnd').value && $('tEnd').value < $('tStart').value) d.setDate(d.getDate() + 1);
+    $('tripDate201').value = isNaN(d) ? '' : isoDate(d);
+    $('routeFrom').value = mode === 'back' ? $('tSite').value : '';
+    $('routeTo19').value = mode === 'out' ? $('tSite').value : '';
+  }
+  $('tripDay29').textContent = dateFR($('tripDate201').value);
+  syncPointage();
+}
+
+function routeDefaults19() {
+  const d = new Date(`${$('tDate').value}T12:00:00`).getDay();
+  const t = $('tType').value;
+  const off = ['Congé', 'Repos', 'Absence non rémunérée'].includes(t);
+  $('gd21').checked = !off && d >= 1 && d <= 5 && (t === 'Nuit' || d < 5);
+  $('meal21').checked = !off && t === 'Jour' && d === 5;
+  $('tripMode201').value = off ? 'none' : d === 1 ? 'out' : d === 5 ? 'back' : 'none';
+  if (off && $('tOvertime')) $('tOvertime').value = 0;
+  tripMode201();
+}
+
+function live22() {
+  const el = $('live22');
+  if (!el) return;
+  const x = pointageData(), date = $('tDate').value;
+  const rate = Number(settings.rate) || 0;
+
+  if (!date || !x.valid) {
+    el.innerHTML = '<p class="muted" style="margin:6px 0;">Référence : 7 h par poste. Renseigne tes horaires pour afficher tes gains en direct.</p>';
+    return;
+  }
+
+  const curMonth = monthOf(date);
+  const pCur = calcPay(curMonth);
+
+  if (x.absence) {
+    const dedBrut = x.absenceHours * rate;
+    const dedNet = dedBrut * 0.75;
+    const afterGross = Math.max(0, pCur.gross - dedBrut);
+    el.innerHTML = `
+      <div class="grid-2" style="margin:10px 0;">
+        <div><small>Retenue brute estimée (${esc(curMonth)})</small><div class="metric" style="color:var(--danger-txt);">− ${money(dedBrut)}</div></div>
+        <div><small>Impact net estimé (75 %)</small><div class="metric" style="color:var(--danger-txt);">− ${money(dedNet)}</div></div>
+      </div>
+      <p style="margin:6px 0;font-size:14px;">Paie de ${monthLabelFR(curMonth)} enregistrée : <b>${money(pCur.gross * 0.75 + pCur.gdTotal)}</b> → après déduction : <b style="color:var(--danger-txt);">${money(afterGross * 0.75 + pCur.gdTotal)}</b></p>
+    `;
+    return;
+  }
+
+  if (!x.off && x.hours <= 0) {
+    el.innerHTML = '<p class="muted" style="margin:6px 0;">Référence : 7 h par poste. Renseigne tes horaires pour afficher tes gains en direct.</p>';
+    return;
+  }
+
+  const night = x.off ? 0 : nightHours15({ ...x, amStart: x.day ? x.amStart : '' });
+  const bonus = night * rate * ((Number(settings.nightRate) || 0) / 100);
+  const bonusNet = bonus * 0.75;
+  const gd = !x.off && $('gd21').checked;
+  const meal = !x.off && $('meal21').checked;
+  const fees = (gd ? Number(settings.gdRate) : 0) + (meal ? Number(settings.mealRate) : 0);
+  const extra = bonusNet + fees;
+
+  const nextMonth = addMonths(curMonth, 1);
+  const pNext = calcPay(nextMonth);
+  const same = items.filter((a) => a.kind === 'time' && a.date === date && !isUnpaidAbsence(a));
+  const hasGD = same.some((a) => a.gd21), hasMeal = same.some((a) => a.meal21);
+  const fixedNextFees = pNext.ind.source !== 'pointages';
+  const deltaFeesNext = fixedNextFees ? 0 : (gd && !hasGD ? Number(settings.gdRate) : 0) + (meal && !hasMeal ? Number(settings.mealRate) : 0);
+
+  el.innerHTML = `
+    <div class="grid-2" style="margin:10px 0;">
+      <div><small>Valeur nette estimée du poste (base comprise)</small><div class="metric peach">${money(x.hours * rate * 0.75 + extra)}</div></div>
+      <div><small>Variables nettes (nuit M + frais M+1)</small><div class="metric">+ ${money(extra)}</div></div>
+    </div>
+    <p class="muted" style="margin:4px 0;font-size:13.5px;">Base indicative : ${money(x.hours * rate)} brut${x.overtimeHours > 0 ? ` · Dont H. supp. : ${hoursLabel(x.overtimeHours)}` : ''} · Nuit (paie ${esc(curMonth)}) : ${hoursLabel(night)} (${money(bonus)} brut) · Frais (paie ${esc(nextMonth)}) : ${money(fees)}</p>
+    <p style="margin:6px 0 2px;font-size:13.5px;">Paie de ${monthLabelFR(curMonth)} (M) : <b>${money(pCur.gross * 0.75 + pCur.gdTotal)}</b>${bonusNet > 0 ? ` → après ajout : <b style="color:var(--peach);">${money(pCur.gross * 0.75 + pCur.gdTotal + bonusNet)}</b>` : ''}</p>
+    <p style="margin:2px 0 6px;font-size:13.5px;">Paie de ${monthLabelFR(nextMonth)} (M+1, déplacements) : <b>${money(pNext.gross * 0.75 + pNext.gdTotal)}</b>${deltaFeesNext > 0 ? ` → après ajout : <b style="color:var(--peach);">${money(pNext.gross * 0.75 + pNext.gdTotal + deltaFeesNext)}</b>` : ''}</p>
+  `;
+}
+
+function syncPointage() {
+  const x = pointageData();
+  const rate = Number(settings.rate) || 0;
+  $('gdAmount28').textContent = money(settings.gdRate);
+  $('mealAmount28').textContent = money(settings.mealRate);
+  $('dayHours').classList.toggle('hidden', !x.day || x.off);
+  $('nightHours').classList.toggle('hidden', x.day || x.off);
+  if ($('absenceHours')) $('absenceHours').classList.toggle('hidden', !x.absence);
+  if ($('overtimeField')) $('overtimeField').classList.toggle('hidden', x.off);
+  if ($('absDeductionPreview')) {
+    $('absDeductionPreview').innerHTML = x.absence
+      ? `Retenue sur la paie du mois en cours : <b style="color:var(--danger-txt);">− ${money(x.absenceHours * rate)} brut</b> (soit − ${money(x.absenceHours * rate * 0.75)} net estimé)`
+      : '';
+  }
+  if ($('timePreviewLabel')) {
+    $('timePreviewLabel').textContent = x.absence ? 'Heures d’absence non rémunérée' : 'Total des heures travaillées';
+  }
+  $('timePreview').textContent = x.absence
+    ? (x.valid ? `− ${hoursLabel(x.absenceHours)}` : 'À renseigner')
+    : (x.valid ? hoursLabel(x.hours) : 'À renseigner');
+  $('routePreview').textContent = money(x.routeHours * rate * 0.5);
+  const ind = x.off ? 0 : ($('gd21').checked ? Number(settings.gdRate) : 0) + ($('meal21').checked ? Number(settings.mealRate) : 0);
+  $('ind21').textContent = x.off
+    ? 'Aucune indemnité sur un jour non travaillé.'
+    : `Total des indemnités : ${money(ind)} · paiement automatique le mois suivant (M+1)`;
+  $('tripDay29').textContent = dateFR($('tripDate201').value);
+  document.querySelectorAll('[data-shift]').forEach((b) => b.classList.toggle('selected', b.dataset.shift === x.type));
+  live22();
+}
+
+document.querySelectorAll('[data-shift]').forEach((b) => b.addEventListener('click', () => { $('tType').value = b.dataset.shift; routeDefaults19(); }));
+$('tripMode201').addEventListener('change', tripMode201);
+$('tDate').addEventListener('change', routeDefaults19);
+$('tType').addEventListener('change', routeDefaults19);
+$('tSite').addEventListener('change', () => {
+  if ($('tripMode201').value === 'out') $('routeTo19').value = $('tSite').value;
+  if ($('tripMode201').value === 'back') $('routeFrom').value = $('tSite').value;
+});
+$('timeForm').addEventListener('input', syncPointage);
+$('timeForm').addEventListener('change', syncPointage);
+
+$('timeForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const x = pointageData();
+  if (!x.valid || (!x.off && x.hours <= 0)) {
+    alert(x.absence ? 'Indique un nombre d’heures d’absence valide (supérieur à 0).' : 'Vérifie les horaires.');
+    return;
+  }
+  await saveItem({
+    kind: 'time',
+    date: $('tDate').value,
+    type: x.type,
+    start: x.off ? '' : x.start,
+    end: x.off ? '' : x.end,
+    amStart: x.day ? x.amStart : '',
+    amEnd: x.day ? x.amEnd : '',
+    pmStart: x.day ? x.pmStart : '',
+    pmEnd: x.day ? x.pmEnd : '',
+    hours: x.off ? 0 : x.hours,
+    overtimeHours: x.off ? 0 : x.overtimeHours,
+    absenceHours: x.absence ? x.absenceHours : 0,
+    site: $('tSite').value.trim(),
+    note: $('tNote').value.trim(),
+    gd21: $('gd21').checked && !x.off,
+    meal21: $('meal21').checked && !x.off,
+    routeHours: x.routeHours,
+    routeDate201: x.off || $('tripMode201').value === 'none' ? '' : ($('tripDate201').value || $('tDate').value),
+    routeKind: $('routeKind').value,
+    routeFrom: $('routeFrom').value.trim(),
+    routeTo19: $('routeTo19').value.trim(),
+    routeDirection19: $('routeDirection19').value,
+    routeActual19: $('routeActualH19').value === '' && $('routeActualM19').value === '' ? null : (Number($('routeActualH19').value) || 0) + (Number($('routeActualM19').value) || 0) / 60,
+    routeRole19: $('routeRole19').value,
+    routeVehicle19: $('routeVehicle19').value,
+    routeMaterial19: $('routeMaterial19').checked,
+    routeCrew19: $('routeCrew19').checked,
+    routeNote19: $('routeNote19').value.trim()
+  });
+  items = await getAllItems();
+  $('tNote').value = '';
+  if ($('tOvertime')) $('tOvertime').value = 0;
+  $('routeH').value = 0; $('routeM').value = 0;
+  $('routeActualH19').value = ''; $('routeActualM19').value = '';
+  $('routeNote19').value = '';
+  renderAll();
+  alert(x.absence ? 'Absence non rémunérée enregistrée et déduite du salaire du mois.' : 'Pointage enregistré.');
+});
+
+window.fees25 = async (id) => {
+  await updateItem(id, { gd21: $('gd25_' + id).checked, meal21: $('meal25_' + id).checked });
+  items = await getAllItems();
+  renderAll();
+};
+
+function renderTimes() {
+  const rows = items.filter((x) => x.kind === 'time').sort((a, b) => b.date.localeCompare(a.date));
+  const map = dailyNetMap(rows);
+  const seen = new Set();
+  const rate = Number(settings.rate) || 0;
+
+  $('timeRows').innerHTML = renderChronoFolders(
+    'times',
+    rows,
+    (x) => monthOf(x.date),
+    (x) => {
+      if (isUnpaidAbsence(x)) {
+        const ah = getAbsenceHours(x);
+        const dedBrut = ah * rate;
+        return `
+          <article class="entry27" style="border-color:var(--danger-border);">
+            <div class="head27">
+              <span class="symbol27" style="background:var(--danger-bg);color:var(--danger-txt);">!</span>
+              <div class="identity27">
+                <strong>${esc(dateFR(x.date))}</strong>
+                <small style="color:var(--danger-txt);">Absence non rémunérée · ${hoursLabel(ah)}</small>
+              </div>
+              <button type="button" class="danger" onclick="removeEntry('${esc(x.id)}')">Supprimer</button>
+            </div>
+            <div class="details27">
+              <div><small>Heures d'absence</small><strong>${hoursLabel(ah)}</strong><small>Déduites du mois ${esc(monthOf(x.date))}</small></div>
+              <div><small>Retenue brute</small><strong style="color:var(--danger-txt);">− ${money(dedBrut)}</strong><small>Base 151,67 h ajustée</small></div>
+              <div><small>Impact net estimé</small><strong style="color:var(--danger-txt);">− ${money(dedBrut * 0.75)}</strong><small>Estimation 75 %</small></div>
+            </div>
+            ${x.note ? `<small style="display:block;">${esc(x.note)}</small>` : ''}
+          </article>`;
+      }
+
+      const d = map.get(x.date);
+      const first = !seen.has(x.date);
+      seen.add(x.date);
+      const fees = (x.gd21 ? Number(settings.gdRate) : 0) + (x.meal21 ? Number(settings.mealRate) : 0);
+      const ot = Number(x.overtimeHours) || 0;
+      return `
+        <article class="entry27">
+          <div class="head27">
+            <span class="symbol27">${x.type === 'Nuit' ? '☾' : x.type === 'Jour' ? '☀' : '–'}</span>
+            <div class="identity27">
+              <strong>${esc(dateFR(x.date))}</strong>
+              <small>${esc(x.site || 'Chantier non précisé')} · ${esc(x.type)} · ${hoursLabel(Number(x.hours) || 0)}${ot > 0 ? ` (dont ${hoursLabel(ot)} supp.)` : ''}</small>
+            </div>
+            <button type="button" title="Modifier les indemnités" onclick="document.getElementById('edit27_${esc(x.id)}').classList.toggle('hidden')">✎</button>
+          </div>
+          <div class="details27">
+            <div><small>Indemnités (M+1)</small><strong>${money(fees)}</strong><small>${x.gd21 ? 'Grand déplacement ' : ''}${x.meal21 ? 'Repas' : ''}${!fees ? 'Aucune' : ''}</small></div>
+            <div><small>Route déclarée</small><strong>${hoursLabel(Number(x.routeHours) || 0)}</strong><small>${esc(x.routeDirection19 || '—')}</small></div>
+            <div class="gain27"><small>Gain net estimé du jour</small><strong>${d && first ? money(d.net) : d ? 'Inclus dans le jour' : '—'}</strong></div>
+          </div>
+          ${x.note ? `<small style="display:block;margin-bottom:6px;">${esc(x.note)}</small>` : ''}
+          ${x.routeDirection19 ? `<small style="display:block;margin-bottom:8px;">${esc(x.routeDate201 || '')} · ${esc(x.routeFrom || '')} → ${esc(x.routeTo19 || '')} · ${esc(x.routeRole19 || '')}${x.routeMaterial19 ? ' · Matériel' : ''}${x.routeCrew19 ? ' · Collègues' : ''}</small>` : ''}
+          <div class="actions">
+            <button type="button" onclick="openDaily29('${esc(x.id)}')">${x.report29 ? 'Modifier le rapport' : '＋ Ajouter mon rapport'}</button>
+          </div>
+          <div id="edit27_${esc(x.id)}" class="hidden editor27">
+            <label class="select31"><input type="checkbox" id="gd25_${esc(x.id)}" ${x.gd21 ? 'checked' : ''}>Grand déplacement</label>
+            <label class="select31"><input type="checkbox" id="meal25_${esc(x.id)}" ${x.meal21 ? 'checked' : ''}>Repas</label>
+            <button type="button" class="primary" onclick="fees25('${esc(x.id)}')">Enregistrer</button>
+            <button type="button" onclick="document.getElementById('edit27_${esc(x.id)}').classList.add('hidden')">Annuler</button>
+            <button type="button" class="danger" onclick="removeEntry('${esc(x.id)}')">Supprimer le pointage</button>
+          </div>
+        </article>`;
+    },
+    '<div class="empty">Aucun pointage enregistré.</div>'
+  );
+}
+
+/* =========================================
+   SALAIRE (4 ONGLETS & DÉTAIL HEURES / DÉPLACEMENTS)
+   ========================================= */
+window.payTab = (tab) => {
+  ['forecast', 'compare', 'archive', 'cibtp'].forEach((k) => {
+    const panel = $('panel-' + k);
+    const btn = $('tab-' + k);
+    if (panel) panel.classList.toggle('hidden', k !== tab);
+    if (btn) btn.classList.toggle('active', k === tab);
+  });
+  if (tab === 'compare') { cmpLoad(); claimRender(); }
+  if (tab === 'cibtp') renderCibtp();
+};
+
+function ensurePayViewer() {
+  let viewer = $('payViewer');
+  if (!viewer) {
+    viewer = document.createElement('div');
+    viewer.id = 'payViewer';
+    viewer.className = 'card hidden';
+    viewer.style.marginTop = '16px';
+    viewer.style.borderColor = 'rgba(240,190,149,0.35)';
+    viewer.innerHTML = `
+      <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:12px;">
+        <h3 id="payViewerTitle" style="margin:0;">Bulletin de paie</h3>
+        <div class="actions">
+          <button type="button" id="openPayTabBtn">Ouvrir dans un onglet ↗</button>
+          <button type="button" onclick="closePayViewer()">Fermer</button>
+        </div>
+      </div>
+      <div id="payViewerContent"></div>
+    `;
+  }
+  if ($('payList')) {
+    $('payList').insertAdjacentElement('afterend', viewer);
+  } else if ($('panel-archive')) {
+    $('panel-archive').appendChild(viewer);
+  }
+  return viewer;
+}
+
+window.openPayslipPdf = async (id) => {
+  const slip = items.find((x) => x.id === id);
+  const file = await getLocalPdf(id);
+  if (!file) {
+    alert('Fichier PDF absent sur cet appareil. Ré-importe-le une fois pour le consulter directement.');
+    return;
+  }
+  if ($('panel-archive')?.classList.contains('hidden')) {
+    payTab('archive');
+  }
+  if (currentPayPdfUrl) URL.revokeObjectURL(currentPayPdfUrl);
+  currentPayPdfUrl = URL.createObjectURL(file);
+  const pageUrl = file.type === 'application/pdf'
+    ? `${currentPayPdfUrl}#page=1&navpanes=0&view=FitH`
+    : currentPayPdfUrl;
+
+  const viewer = ensurePayViewer();
+  const titleParts = [slip?.month ? `Bulletin ${slip.month}` : 'Bulletin de paie', slip?.fileName || file.name].filter(Boolean);
+  $('payViewerTitle').textContent = titleParts.join(' — ');
+  $('payViewerContent').innerHTML = file.type.startsWith('image/')
+    ? `<img src="${currentPayPdfUrl}" style="max-width:100%;border-radius:12px;">`
+    : `<iframe class="preview-pdf" src="${pageUrl}"></iframe>`;
+  $('openPayTabBtn').onclick = () => window.open(pageUrl, '_blank');
+  viewer.classList.remove('hidden');
+  viewer.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+};
+
+window.closePayViewer = () => {
+  const viewer = $('payViewer');
+  if (viewer) {
+    viewer.classList.add('hidden');
+    $('payViewerContent').innerHTML = '';
+  }
+  if (currentPayPdfUrl) {
+    URL.revokeObjectURL(currentPayPdfUrl);
+    currentPayPdfUrl = null;
+  }
+};
+
+$('gdForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const month = $('gdMonth').value;
+  const days = Number($('gdDays').value), meals = Number($('gdMeals').value);
+  const existing = items.find((x) => x.kind === 'gd21month' && x.month === month);
+  const payload = { kind: 'gd21month', month, days, meals, total: days * Number(settings.gdRate) + meals * Number(settings.mealRate), payMonth: addMonths(month, 1) };
+  if (existing) await updateItem(existing.id, payload);
+  else await saveItem(payload);
+  items = await getAllItems();
+  renderAll();
+  alert('Total mensuel enregistré.');
+});
+
+$('salaryMonth').addEventListener('change', renderSalary);
+
+function renderSalary() {
+  const rateVal = Number(settings.rate) || 0;
+  const gdRateVal = Number(settings.gdRate) || 0;
+  const mealRateVal = Number(settings.mealRate) || 0;
+
+  $('refRate').textContent = `${rateVal.toFixed(4).replace('.', ',')} €`;
+  $('refNight').textContent = `+${settings.nightRate} %`;
+  $('refGd').textContent = `${gdRateVal.toLocaleString('fr-FR')} €`;
+  $('refMeal').textContent = `${mealRateVal.toLocaleString('fr-FR')} €`;
+
+  const m = $('salaryMonth').value;
+  if (!m) return;
+  const p = calcPay(m);
+  const ch = p.curHours;
+
+  $('salaryHours').textContent = hoursLabel(p.h);
+  $('salaryBase').textContent = money(p.base);
+  $('salaryNight').textContent = money(p.night);
+  $('salaryRoute').textContent = money(p.potentialRoute);
+  $('salaryNext').textContent = money(p.gdTotal);
+
+  if ($('hoursBreakdown')) {
+    $('hoursBreakdown').innerHTML = `
+      <div class="hero-kicker" style="margin-bottom:8px;">DÉTAIL DES HEURES & DÉPLACEMENTS — ${esc(monthLabelFR(m)).toUpperCase()}</div>
+      <div class="grid-4" style="margin-bottom:0;">
+        <div class="result" style="margin:0;"><small>Heures normales</small><div class="metric" style="font-size:22px;">${hoursLabel(ch.normalHours)}</div><small class="muted">Travaillées hors H. supp.</small></div>
+        <div class="result" style="margin:0;"><small>Heures supplémentaires</small><div class="metric" style="font-size:22px;">${hoursLabel(ch.overtimeHours)}</div><small class="muted">Calendrier paiement à confirmer</small></div>
+        <div class="result" style="margin:0;"><small>Heures de nuit (22 h–06 h)</small><div class="metric" style="font-size:22px;">${hoursLabel(ch.nightHours)}</div><small class="muted">Majoration payée sur ${esc(m)}</small></div>
+        <div class="result" style="margin:0;"><small>Absences non rémunérées</small><div class="metric" style="font-size:22px;${ch.absenceHours > 0 ? 'color:var(--danger-txt);' : ''}">${hoursLabel(ch.absenceHours)}</div><small class="muted">${ch.absenceHours > 0 ? `Retenue : − ${money(p.absenceDeduction)} brut` : 'Aucune retenue ce mois'}</small></div>
+        <div class="result" style="margin:0;"><small>Heures réellement travaillées</small><div class="metric" style="font-size:22px;">${hoursLabel(ch.workedHours)}</div><small class="muted">${ch.workedDays} jour(s) pointé(s) sur ${esc(m)}</small></div>
+        <div class="result" style="margin:0;"><small>Heures payées (mensualisées)</small><div class="metric peach" style="font-size:22px;">${hoursLabel(ch.paidHours)}</div><small class="muted">151,67 h − absences</small></div>
+        <div class="result" style="margin:0;"><small>Grands déplacements (M-1)</small><div class="metric peach" style="font-size:22px;">${p.ind.days} j</div><small class="muted">${money(p.ind.gd)} · acquis en ${esc(p.prev)}</small></div>
+        <div class="result" style="margin:0;"><small>Repas (M-1)</small><div class="metric peach" style="font-size:22px;">${p.ind.meals}</div><small class="muted">${money(p.ind.meal)} · acquis en ${esc(p.prev)}</small></div>
+      </div>
+    `;
+  }
+
+  $('v15PayDetail').innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+      <span>Brut : <b>${money(p.gross)}</b> · Net estimé : <b>${money(p.gross * 0.75)}</b> · Indemnités : <b style="color:var(--peach);">${money(p.gdTotal)}</b></span>
+      <b style="color:var(--peach);font-size:16px;">Total estimé : ${money(p.gross * 0.75 + p.gdTotal)}</b>
+    </div>
+    <p class="muted" style="margin:6px 0 0;font-size:13px;">Estimation à 75 % du brut (hors trajets et retenues).</p>
+  `;
+
+  const gds = items.filter((x) => x.kind === 'gd21month' || x.kind === 'gd').sort((a, b) => b.month.localeCompare(a.month));
+  const summaryFooter = `<p class="muted mt-8" style="font-size:13.5px;margin-bottom:0;">Déplacements ${esc(p.prev)} → paie ${esc(m)} (M+1) : ${p.ind.days} GD + ${p.ind.meals} repas · ${esc(p.ind.source)}</p>`;
+  $('gdRows').innerHTML = renderChronoFolders(
+    'gd_months',
+    gds,
+    (x) => x.month,
+    (x) => {
+      const dynamicTotal = (Number(x.days) || 0) * gdRateVal + (Number(x.meals) || 0) * mealRateVal;
+      return `<div class="result" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin:6px 0;"><span><b>${esc(x.month)}</b> (payé sur bulletin ${esc(addMonths(x.month, 1))}) : ${x.days} GD + ${x.meals} repas = <b>${money(dynamicTotal)}</b></span><button type="button" class="danger" onclick="removeEntry('${esc(x.id)}')">Supprimer</button></div>`;
+    },
+    '',
+    true
+  ) + summaryFooter;
+}
+
+$('payImport').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = $('payFile').files[0];
+  if (!f) return;
+  const newId = await saveItem({ kind: 'payslip', month: $('payMonth').value, net: Number($('payNet').value) || 0, fileName: f.name });
+  await saveLocalPdf(newId, f);
+  items = await getAllItems();
+  e.target.reset();
+  $('payMonth').value = isoDate().slice(0, 7);
+  renderAll();
+  alert('Bulletin importé.');
+});
+
+function renderPayslips() {
+  const list = items.filter((x) => x.kind === 'payslip').sort((a, b) => b.month.localeCompare(a.month));
+  $('payList').innerHTML = renderChronoFolders(
+    'payslips',
+    list,
+    (x) => x.month,
+    (x) => `
+      <div class="result" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin:6px 0;">
+        <div><b>${esc(x.month)}</b> · ${esc(x.fileName)} ${x.net ? '· <b style="color:var(--peach);">' + money(x.net) + '</b>' : ''}</div>
+        <div class="actions">
+          <button type="button" onclick="openPayslipPdf('${esc(x.id)}')">Consulter</button>
+          <button type="button" onclick="exportLocalFile('${esc(x.id)}')">Exporter PDF</button>
+          <button type="button" class="danger" onclick="removeEntry('${esc(x.id)}')">Supprimer</button>
+        </div>
+      </div>`,
+    '<p class="muted">Aucun bulletin importé.</p>',
+    true
+  );
+}
+
+/* Lecture assistée bulletin */
+const keys17 = ['base', 'rate', 'night', 'route', 'gd', 'meal', 'gross', 'net', 'cum', 'cutoff'];
+const labels17 = ['Salaire de base (€)', 'Taux horaire', 'Nuit (€)', 'Trajet (€)', 'Grand déplacement (€)', 'Repas (€)', 'Brut (€)', 'Net payé (€)', 'Cumul annuel (h)', 'Date de fin du cumul'];
+function initFields17() {
+  $('fields17').innerHTML = keys17.map((k, i) => `<div class="field"><label>${labels17[i]}</label><input id="v17${k}" type="${k === 'cutoff' ? 'date' : 'number'}" ${k === 'cutoff' ? '' : 'step="any"'}></div>`).join('');
+}
+window.parse17 = () => {
+  const t = $('text17').value;
+  const lines = t.replace(/\u00a0|\u202f/g, ' ').split(/\r?\n/);
+  const nums = (l) => Array.from(l.matchAll(/-?\s*\d+(?:[ ]\d{3})*[.,]\d{2,4}\b/g), (m) => Number(m[0].replace(/\s/g, '').replace(',', '.')));
+  const row = (re) => lines.find((l) => re.test(l)) || '';
+  const last = (re) => nums(row(re)).at(-1);
+  const base = nums(row(/^\s*Salaire de base\b/i));
+  const c = row(/Cumul des heures travaillées depuis octobre/i);
+  const d = row(/Heures travaillées à fin/i).match(/fin\s+(\d{1,2})\s*\/\s*(\d{4})/i);
+  const a = {
+    base: base.at(-1), rate: base.length >= 3 ? base[1] : undefined,
+    night: last(/^\s*Heures nuit\b/i), route: last(/^\s*Indemnité de trajet\b/i),
+    gd: last(/^\s*Indemnité Grand déplacement\b/i), meal: last(/^\s*Indemnité de repas\b/i),
+    gross: last(/^\s*Salaire brut\b/i), net: last(/^\s*Net payé\s+\d/i),
+    cum: nums(c).at(-1), cutoff: d ? `${d[2]}-${d[1].padStart(2, '0')}-${new Date(+d[2], +d[1], 0).getDate()}` : undefined
+  };
+  keys17.forEach((k) => { $('v17' + k).value = a[k] ?? ''; });
+  alert('Vérifie chaque champ avec ton PDF avant de valider.');
+};
+window.apply17 = async () => {
+  const payMonth = $('payMonth').value;
+  if (!payMonth) { alert('Choisis le mois du bulletin.'); return; }
+  const a = Object.fromEntries(keys17.map((k) => [k, $('v17' + k).value]));
+  if (!confirm(`Confirmer les valeurs vérifiées pour le bulletin ${payMonth} ?`)) return;
+  if (+a.rate > 0 && confirm(`Actualiser le taux horaire à ${a.rate} € ?`)) {
+    settings.rate = +a.rate;
+    $('rate').value = a.rate;
+    if ($('cpRate')) $('cpRate').value = (7 * settings.rate).toFixed(2);
+  }
+  const old = items.find((x) => x.kind === 'compare16' && x.month === payMonth);
+  $('cmpMonth').value = payMonth;
+  const p = calcPay(payMonth);
+  const payload = { kind: 'compare16', month: payMonth, forecast: old?.forecast ?? [p.base, p.night, 0, p.ind.gd, p.ind.meal], actual: [a.base, a.night, a.route, a.gd, a.meal], details17: a };
+  if (old) await updateItem(old.id, payload);
+  else await saveItem(payload);
+  if (a.cum !== '' && a.cutoff) {
+    const y = +a.cutoff.slice(0, 4) - (a.cutoff.slice(5, 7) < '10' ? 1 : 0);
+    settings.annualPeriods = { ...(settings.annualPeriods || {}), [y]: { base: +a.cum, date: a.cutoff } };
+  }
+  await saveSettingsToStorage(settings);
+  items = await getAllItems();
+  renderAll();
+  payTab('compare');
+  alert('Données validées.');
+};
+
+/* =========================================
+   ANALYSE DE PAIE : EXTRACTION AUTO BULLETIN (LIGNE PAR LIGNE)
+   - Sélecteur #cmpMonth = mois du bulletin (M)
+   - Base brute, absences & majoration de nuit = mois M
+   - Grands déplacements & Repas = mois M-1
+   - Écart = Bulletin − Prévision (négatif si le bulletin paie moins que prévu)
+   ========================================= */
+async function extractPdfLines(file) {
+  const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+  const allLines = [];
+  for (let p = 1; p <= pdf.numPages; p++) {
+    const page = await pdf.getPage(p);
+    const content = await page.getTextContent();
+    const rows = [];
+    for (const item of content.items) {
+      const str = fixPdfEncoding(String(item.str || '')).replace(/\u00a0|\u202f/g, ' ').trim();
+      if (!str) continue;
+      const x = item.transform ? item.transform[4] : 0;
+      const y = item.transform ? item.transform[5] : 0;
+      const w = Number(item.width) || 0;
+      let row = rows.find((r) => Math.abs(r.y - y) <= 3.5);
+      if (!row) {
+        row = { y, items: [] };
+        rows.push(row);
+      }
+      row.items.push({ x, w, str });
+    }
+    rows.sort((a, b) => b.y - a.y);
+    for (const row of rows) {
+      row.items.sort((a, b) => a.x - b.x);
+      let line = '';
+      for (let i = 0; i < row.items.length; i++) {
+        const cur = row.items[i];
+        if (i === 0) {
+          line = cur.str;
+        } else {
+          const prev = row.items[i - 1];
+          const gap = cur.x - (prev.x + prev.w);
+          line += (gap > 12 ? ' | ' : ' ') + cur.str;
+        }
+      }
+      if (line.trim()) allLines.push(line.trim());
+    }
+  }
+  return allLines;
+}
+
+function parseBulletinLinesValues(lines) {
+  const numRe = /-?\d+(?:[ ]\d{3})*[.,]\d{2,4}\b/g;
+  const parseNum = (s) => Number(String(s).replace(/\s/g, '').replace(',', '.'));
+  const numsInLine = (line) => {
+    const vals = [];
+    for (const cell of String(line || '').split('|')) {
+      for (const m of cell.matchAll(numRe)) {
+        vals.push(parseNum(m[0]));
+      }
+    }
+    return vals;
+  };
+
+  function findFirstValue(re) {
+    for (const line of lines) {
+      if (!re.test(line)) continue;
+      const vals = numsInLine(line);
+      if (vals.length) return vals.at(-1);
+    }
+    return undefined;
+  }
+
+  function sumMatchingRows(re, unitRate = 0) {
+    const matched = lines.filter((l) => re.test(l));
+    if (!matched.length) return { amount: undefined, qty: undefined };
+    let totalAmount = 0;
+    let totalQty = 0;
+    let found = false;
+    for (const l of matched) {
+      const vals = numsInLine(l);
+      if (!vals.length) continue;
+      const amount = vals.at(-1);
+      totalAmount += amount;
+      if (unitRate > 0) {
+        const qty = (vals.length >= 2 && Math.abs(vals[0] * unitRate - amount) <= 0.5)
+          ? vals[0]
+          : Math.round(amount / unitRate);
+        totalQty += qty;
+      }
+      found = true;
+    }
+    if (!found) return { amount: undefined, qty: undefined };
+    return {
+      amount: Math.round(totalAmount * 100) / 100,
+      qty: unitRate > 0 ? Math.round(totalQty * 100) / 100 : undefined
+    };
+  }
+
+  const gdRateVal = Number(settings.gdRate) || 84;
+  const mealRateVal = Number(settings.mealRate) || 17;
+
+  const gdRes = sumMatchingRows(/\b(?:indemnit[ée]\s+)?grand\s+d[ée]placement\b/i, gdRateVal);
+  const mealRes = sumMatchingRows(/\b(?:indemnit[ée]\s+(?:de\s+)?)?repas\b/i, mealRateVal);
+  const nightRes = sumMatchingRows(/\b(?:heures?\s+(?:de\s+)?nuit|majoration\s+(?:de\s+|heures?\s+(?:de\s+)?)?nuit|prime\s+(?:de\s+)?nuit)\b/i);
+  const routeRes = sumMatchingRows(/\b(?:indemnit[ée]\s+(?:de\s+)?trajet|temps\s+de\s+trajet|heures?\s+de\s+trajet|indemnit[ée]\s+(?:de\s+)?voyage|heures?\s+de\s+voyage)\b/i);
+
+  return {
+    base: findFirstValue(/^\s*Salaire\s+de\s+base\b/i),
+    gross: findFirstValue(/^\s*Salaire\s+brut\b/i),
+    net: findFirstValue(/\bNet\s+pay[ée]\b/i),
+    cumHours: findFirstValue(/Cumul\s+des\s+heures\s+travaill[ée]es/i),
+    night: nightRes.amount,
+    route: routeRes.amount,
+    gd: gdRes.amount,
+    gdQty: gdRes.qty,
+    meal: mealRes.amount,
+    mealQty: mealRes.qty
+  };
+}
+
+async function extractAutoFromPayslipMonth(payMonth) {
+  const slip = items.find((x) => x.kind === 'payslip' && x.month === payMonth);
+  if (!slip || !window.pdfjsLib) return null;
+  const file = await getLocalPdf(slip.id).catch(() => null);
+  if (!file) return null;
+  const lines = await extractPdfLines(file).catch(() => []);
+  if (!lines.length) return null;
+  return { slip, parsed: parseBulletinLinesValues(lines) };
+}
+
+/* Analyse de paie & réclamations */
+const cmpLabels = ['Base brute lissée', 'Majoration nuit', 'Trajets (hors prévision)', 'Grand déplacement', 'Repas'];
+
+window.cmpLoad = async () => {
+  const payMonth = $('cmpMonth')?.value;
+  if (!payMonth || !$('cmpRows')) return;
+  const prevMonth = addMonths(payMonth, -1);
+  const seq = ++cmpLoadSeq;
+  const p = calcPay(payMonth);
+  const saved = items.find((x) => x.kind === 'compare16' && x.month === payMonth);
+  const autoSlip = await extractAutoFromPayslipMonth(payMonth);
+  if (seq !== cmpLoadSeq) return;
+  const parsed = autoSlip?.parsed || {};
+
+  const gdRateVal = Number(settings.gdRate) || 84;
+  const mealRateVal = Number(settings.mealRate) || 17;
+
+  const pickVal = (parsedVal, savedVal) => {
+    if (parsedVal != null && Number.isFinite(parsedVal)) return parsedVal;
+    if (savedVal !== undefined && savedVal !== null && savedVal !== '') return Number(savedVal);
+    return '';
+  };
+
+  const pickQty = (parsedQty, savedVal, unitRate) => {
+    if (parsedQty != null && Number.isFinite(parsedQty)) return Math.round(parsedQty);
+    if (savedVal !== undefined && savedVal !== null && savedVal !== '') {
+      const n = Number(savedVal);
+      if (!Number.isFinite(n)) return '';
+      return unitRate > 0 ? Math.round(n / unitRate) : Math.round(n);
+    }
+    return '';
+  };
+
+  // Bandeau d'information : données extraites du bulletin PDF importé
+  if (autoSlip?.slip) {
+    const parts = [];
+    if (parsed.gross != null) parts.push(`Brut : ${money(parsed.gross)}`);
+    if (parsed.net != null) parts.push(`Net payé : ${money(parsed.net)}`);
+    parts.push(`GD : ${parsed.gdQty != null ? `${parsed.gdQty} j (${money(parsed.gd ?? parsed.gdQty * gdRateVal)})` : '0 j'}`);
+    parts.push(`Repas : ${parsed.mealQty != null ? `${parsed.mealQty} (${money(parsed.meal ?? parsed.mealQty * mealRateVal)})` : '0'}`);
+    if (parsed.night != null) parts.push(`Nuit : ${money(parsed.night)}`);
+    if (parsed.route != null) parts.push(`Trajets : ${money(parsed.route)}`);
+    if (parsed.cumHours != null) parts.push(`Cumul annuel : ${hoursLabel(parsed.cumHours)}`);
+    $('cmpInfo').innerHTML = `<b>Bulletin ${esc(payMonth)} (${esc(autoSlip.slip.fileName)})</b> <span class="muted">· heures & nuit : ${esc(monthLabelFR(payMonth))} · déplacements : ${esc(monthLabelFR(prevMonth))}</span><br><span class="muted">${esc(parts.join(' · '))}</span>`;
+  } else {
+    $('cmpInfo').innerHTML = `<b>Bulletin ${esc(payMonth)}</b> <span class="muted">· heures & nuit : ${esc(monthLabelFR(payMonth))} · déplacements : ${esc(monthLabelFR(prevMonth))}</span><br><span class="muted">Aucun bulletin PDF importé pour ${esc(payMonth)}. Importe-le dans « Mes bulletins de paie » pour remplir automatiquement les données.</span>`;
+  }
+
+  // Prévisions : base & nuit du mois M ; GD & repas du mois M-1
+  const fixedBase = Math.round(p.base * 100) / 100;
+  const fVals = [fixedBase, p.night, 0, p.ind.days, p.ind.meals];
+  const aVals = [
+    pickVal(parsed.base, saved?.actual?.[0]),
+    pickVal(parsed.night, saved?.actual?.[1]),
+    pickVal(parsed.route, saved?.actual?.[2]),
+    pickQty(parsed.gdQty, saved?.actual?.[3], gdRateVal),
+    pickQty(parsed.mealQty, saved?.actual?.[4], mealRateVal)
+  ];
+
+  $('cmpRows').innerHTML = cmpLabels.map((l, i) => {
+    const isQty = i === 3 || i === 4;
+    const unitRate = i === 3 ? gdRateVal : mealRateVal;
+    const unitTag = i === 3 ? `j de ${monthLabelFR(prevMonth)} (× ${gdRateVal} €)` : `repas de ${monthLabelFR(prevMonth)} (× ${mealRateVal} €)`;
+    const fValStr = isQty
+      ? String(Math.round(Number(fVals[i]) || 0))
+      : (i === 2 ? '0.00' : Number(fVals[i]).toFixed(2));
+    const aValStr = aVals[i] === ''
+      ? ''
+      : (isQty ? String(Math.round(Number(aVals[i]))) : Number(aVals[i]).toFixed(2));
+
+    let subNote = '';
+    if (i === 0 && p.absenceHours > 0) {
+      subNote = `<small style="display:block;margin-top:4px;color:var(--danger-txt);">Absences non rémunérées de ${esc(payMonth)} déduites : − ${hoursLabel(p.absenceHours)} (− ${money(p.absenceDeduction)})</small>`;
+    } else if (i === 1) {
+      subNote = `<small class="muted" style="display:block;margin-top:4px;">Heures de nuit de ${esc(monthLabelFR(payMonth))} (${hoursLabel(p.curHours.nightHours)})</small>`;
+    } else if (isQty) {
+      subNote = `<small class="muted" style="display:block;margin-top:4px;">Nombre de ${esc(unitTag)}</small>`;
+    }
+
+    return `
+      <tr>
+        <td>
+          <label class="select31" style="min-height:36px;padding:6px 12px;">
+            <input type="checkbox" id="cmpCheck${i}">${l}
+          </label>
+          ${subNote}
+        </td>
+        <td>
+          <input type="number" step="${isQty ? '1' : '0.01'}" ${isQty ? 'min="0"' : ''} ${i === 0 || i === 2 ? 'readonly' : ''} id="cmpF${i}" value="${fValStr}" oninput="cmpDiff()">
+          ${isQty ? `<small id="cmpFEur${i}" class="muted" style="display:block;margin-top:4px;">${money((Number(fValStr) || 0) * unitRate)}</small>` : ''}
+        </td>
+        <td>
+          <input type="number" step="${isQty ? '1' : '0.01'}" ${isQty ? 'min="0"' : ''} id="cmpA${i}" value="${aValStr}" placeholder="${isQty ? 'Nb' : '€'}" oninput="cmpDiff()">
+          ${isQty ? `<small id="cmpAEur${i}" class="muted" style="display:block;margin-top:4px;">${aValStr === '' ? '—' : money(Number(aValStr) * unitRate)}</small>` : ''}
+        </td>
+        <td id="cmpD${i}">—</td>
+      </tr>`;
+  }).join('');
+  cmpDiff();
+};
+
+window.cmpDiff = () => {
+  const gdRateVal = Number(settings.gdRate) || 84;
+  const mealRateVal = Number(settings.mealRate) || 17;
+
+  for (let i = 0; i < 5; i++) {
+    const a = $('cmpA' + i)?.value ?? '';
+    const f = $('cmpF' + i)?.value ?? '';
+    const isQty = i === 3 || i === 4;
+    const unitRate = i === 3 ? gdRateVal : mealRateVal;
+    const cell = $('cmpD' + i);
+
+    if (isQty) {
+      if ($('cmpFEur' + i)) $('cmpFEur' + i).textContent = f === '' ? '—' : money(Number(f) * unitRate);
+      if ($('cmpAEur' + i)) $('cmpAEur' + i).textContent = a === '' ? '—' : money(Number(a) * unitRate);
+    }
+
+    if (!cell) continue;
+    cell.style.color = '';
+
+    if (i === 2) {
+      cell.textContent = a === '' ? 'Hors prévision' : `Bulletin : ${money(Number(a))}`;
+      continue;
+    }
+    if (a === '' || f === '') {
+      cell.textContent = '—';
+      continue;
+    }
+
+    if (isQty) {
+      const rawDiff = Number(a) - Number(f);
+      const diffQty = Math.abs(rawDiff) < 0.0001 ? 0 : Math.round(rawDiff * 100) / 100;
+      const diffEur = diffQty * unitRate;
+      const unitLabel = i === 3 ? ' j' : '';
+      const signQ = diffQty > 0 ? '+' : '';
+      cell.textContent = `${signQ}${diffQty}${unitLabel} (${signedMoney(diffEur)})`;
+      if (diffQty < 0) cell.style.color = 'var(--danger-txt)';
+      else if (diffQty > 0) cell.style.color = 'var(--peach)';
+    } else {
+      const rawDiff = Number(a) - Number(f);
+      const diffEur = Math.abs(rawDiff) < 0.005 ? 0 : rawDiff;
+      cell.textContent = signedMoney(diffEur);
+      if (diffEur < 0) cell.style.color = 'var(--danger-txt)';
+      else if (diffEur > 0) cell.style.color = 'var(--peach)';
+    }
+  }
+};
+
+window.cmpDraft = () => {
+  const payMonth = $('cmpMonth').value;
+  if (!payMonth) { alert('Choisis d’abord le mois du bulletin.'); return; }
+  const gdRateVal = Number(settings.gdRate) || 84;
+  const mealRateVal = Number(settings.mealRate) || 17;
+
+  const lines = cmpLabels.flatMap((l, i) => {
+    if (!$('cmpCheck' + i)?.checked) return [];
+    const a = $('cmpA' + i)?.value ?? '';
+    const f = $('cmpF' + i)?.value ?? '';
+    if (i === 2) {
+      return a !== '' ? [`${l} : bulletin ${money(a)} (à vérifier)`] : [];
+    }
+    if (a === '' || f === '') return [];
+    if (i === 3) {
+      const rawQ = Number(a) - Number(f);
+      const diffQ = Math.abs(rawQ) < 0.0001 ? 0 : Math.round(rawQ * 100) / 100;
+      const signQ = diffQ > 0 ? '+' : '';
+      return [`${l} : prévu ${f} j (${money(Number(f) * gdRateVal)}), bulletin ${a} j (${money(Number(a) * gdRateVal)}), écart ${signQ}${diffQ} j (${signedMoney(diffQ * gdRateVal)})`];
+    }
+    if (i === 4) {
+      const rawQ = Number(a) - Number(f);
+      const diffQ = Math.abs(rawQ) < 0.0001 ? 0 : Math.round(rawQ * 100) / 100;
+      const signQ = diffQ > 0 ? '+' : '';
+      return [`${l} : prévu ${f} (${money(Number(f) * mealRateVal)}), bulletin ${a} (${money(Number(a) * mealRateVal)}), écart ${signQ}${diffQ} (${signedMoney(diffQ * mealRateVal)})`];
+    }
+    return [`${l} : prévu ${money(f)}, bulletin ${money(a)}, écart ${signedMoney(Number(a) - Number(f))}`];
+  });
+  if (!lines.length) { alert('Sélectionne au moins une ligne renseignée à vérifier.'); return; }
+  activeClaimId = null;
+  $('cmpMail').value = `Bonjour,\n\nPourriez-vous vérifier les écarts suivants sur mon bulletin de ${payMonth} ?\n\n${lines.join('\n')}\n\nMerci d'avance,\nCordialement,`;
+  $('cmpMail').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+};
+
+window.cmpClaim = async () => {
+  const body = $('cmpMail').value.trim();
+  const payMonth = $('cmpMonth').value;
+  if (!payMonth) { alert('Choisis d’abord le mois du bulletin.'); return; }
+  if (!body) { alert('Prépare ou rédige d’abord la demande de vérification.'); return; }
+
+  if (activeClaimId) {
+    await updateItem(activeClaimId, { month: payMonth, body, date: isoDate(), sentByMail: false, status: 'Enregistrée' });
+  } else {
+    activeClaimId = await saveItem({ kind: 'claim16', month: payMonth, body, status: 'Enregistrée', sentByMail: false, date: isoDate() });
+  }
+  items = await getAllItems();
+  claimRender();
+  alert('Vérification enregistrée dans « Demandes de réclamation enregistrées ».');
+};
+
+window.cmpEmail = async () => {
+  const body = $('cmpMail').value.trim();
+  const payMonth = $('cmpMonth').value;
+  if (!payMonth) { alert('Choisis d’abord le mois du bulletin.'); return; }
+  if (!body) { alert('Remplis entièrement ta demande de vérification avant d’ouvrir ta messagerie.'); return; }
+
+  const existing = activeClaimId
+    ? items.find((x) => x.id === activeClaimId && x.kind === 'claim16')
+    : items.find((x) => x.kind === 'claim16' && !isSentClaim(x) && x.month === payMonth && (x.body || '').trim() === body);
+
+  if (existing) {
+    await updateItem(existing.id, {
+      month: payMonth,
+      body,
+      status: 'Envoyée',
+      sentByMail: true,
+      sentAt: new Date().toISOString()
+    });
+  } else {
+    await saveItem({
+      kind: 'claim16',
+      month: payMonth,
+      body,
+      status: 'Envoyée',
+      sentByMail: true,
+      date: isoDate(),
+      sentAt: new Date().toISOString()
+    });
+  }
+  activeClaimId = null;
+  items = await getAllItems();
+  claimRender();
+  location.href = `mailto:?subject=${encodeURIComponent('Vérification de paie – ' + payMonth)}&body=${encodeURIComponent(body)}`;
+};
+
+window.loadSavedClaim = (id) => {
+  const x = items.find((c) => c.id === id && c.kind === 'claim16');
+  if (!x) return;
+  activeClaimId = x.id;
+  if (x.month) $('cmpMonth').value = x.month;
+  $('cmpMail').value = x.body || '';
+  cmpLoad();
+  $('cmpMail').scrollIntoView({ behavior: 'smooth', block: 'center' });
+};
+
+window.sendSavedClaim = async (id) => {
+  const x = items.find((c) => c.id === id && c.kind === 'claim16');
+  if (!x || !(x.body || '').trim()) { alert('Cette demande est vide.'); return; }
+  await updateItem(x.id, {
+    status: 'Envoyée',
+    sentByMail: true,
+    sentAt: new Date().toISOString()
+  });
+  if (activeClaimId === id) activeClaimId = null;
+  items = await getAllItems();
+  claimRender();
+  location.href = `mailto:?subject=${encodeURIComponent('Vérification de paie – ' + (x.month || ''))}&body=${encodeURIComponent(x.body)}`;
+};
+
+window.claimStatus = async (id, status) => {
+  await updateItem(id, { status });
+  items = await getAllItems();
+  claimRender();
+};
+
+function isSentClaim(x) {
+  if (x.sentByMail === true) return true;
+  if (x.sentByMail === false) return false;
+  return ['Envoyée', 'En attente', 'Régularisée', 'Écart justifié'].includes(x.status);
+}
+
+function claimRender() {
+  const allClaims = items.filter((x) => x.kind === 'claim16').sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  const savedList = allClaims.filter((x) => !isSentClaim(x));
+  const historyList = allClaims.filter((x) => isSentClaim(x));
+
+  if ($('savedClaimList')) {
+    $('savedClaimList').innerHTML = renderChronoFolders(
+      'claims_saved',
+      savedList,
+      (x) => x.month || monthOf(x.date),
+      (x) => `
+        <div class="result" style="margin:6px 0;">
+          <div class="row" style="justify-content:space-between;align-items:center;">
+            <b>Bulletin ${esc(x.month)} · ${esc(x.date)}</b>
+            <div class="actions">
+              <button type="button" onclick="loadSavedClaim('${esc(x.id)}')">Modifier</button>
+              <button type="button" class="primary" onclick="sendSavedClaim('${esc(x.id)}')">Ouvrir par mail</button>
+              <button type="button" class="danger" onclick="removeEntry('${esc(x.id)}')">Supprimer</button>
+            </div>
+          </div>
+          <p style="white-space:pre-wrap;margin:10px 0 0;font-size:13.5px;">${esc(x.body)}</p>
+        </div>`,
+      '<p class="muted">Aucune demande de réclamation enregistrée.</p>'
+    );
+  }
+
+  if ($('claimList')) {
+    $('claimList').innerHTML = renderChronoFolders(
+      'claims_history',
+      historyList,
+      (x) => x.month || monthOf(x.date),
+      (x) => `
+        <div class="result" style="margin:6px 0;">
+          <div class="row" style="justify-content:space-between;align-items:center;">
+            <b>Bulletin ${esc(x.month)} · ${esc(x.date)}</b>
+            <div class="actions">
+              <select style="width:auto;min-height:36px;" onchange="claimStatus('${esc(x.id)}', this.value)">
+                ${['Envoyée', 'En attente', 'Régularisée', 'Écart justifié'].map((k) => `<option ${k === x.status ? 'selected' : ''}>${k}</option>`).join('')}
+              </select>
+              <button type="button" class="danger" onclick="removeEntry('${esc(x.id)}')">Supprimer</button>
+            </div>
+          </div>
+          <p style="white-space:pre-wrap;margin:10px 0 0;font-size:13.5px;">${esc(x.body)}</p>
+        </div>`,
+      '<p class="muted">Aucune vérification envoyée par mail pour le moment.</p>'
+    );
+  }
+}
+$('cmpMonth').addEventListener('change', cmpLoad);
+
+/* Congés CIBTP */
+$('cpForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if ($('cpStart').value > $('cpEnd').value) { alert('Dates invalides.'); return; }
+  await saveItem({ kind: 'cibtp', start: $('cpStart').value, end: $('cpEnd').value, days: Number($('cpDays').value), status: $('cpStatus').value });
+  items = await getAllItems();
+  e.target.reset();
+  renderCibtp();
+});
+
+$('cpPayForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  await saveItem({ kind: 'cppay16', date: $('cpPayDate').value, net: Number($('cpPayNet').value) });
+  items = await getAllItems();
+  e.target.reset();
+  renderCibtp();
+});
+
+window.cpChange = async (id, status) => {
+  await updateItem(id, { status });
+  items = await getAllItems();
+  renderCibtp();
+};
+
+function renderCibtp() {
+  const list = items.filter((x) => x.kind === 'cibtp').sort((a, b) => b.start.localeCompare(a.start));
+  const pending = list.reduce((n, x) => n + Number(x.days || 0), 0);
+  const paid = list.filter((x) => x.status === 'Indemnisé').reduce((n, x) => n + Number(x.days || 0), 0);
+  $('cpSummary').innerHTML = `
+    <div class="grid-3" style="margin-bottom:0;">
+      <div class="result" style="margin:0;"><small>Jours saisis</small><div class="metric">${pending} j</div></div>
+      <div class="result" style="margin:0;"><small>Indemnisés</small><div class="metric peach">${paid} j</div></div>
+      <div class="result" style="margin:0;"><small>Reste à indemniser</small><div class="metric">${pending - paid} j</div></div>
+    </div>`;
+
+  $('cpList').innerHTML = renderChronoFolders(
+    'cibtp_leaves',
+    list,
+    (x) => monthOf(x.start),
+    (x) => `
+      <div class="result" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin:6px 0;">
+        <span><b>${esc(x.start)} → ${esc(x.end)}</b> · ${x.days} j</span>
+        <div class="actions">
+          <select style="width:auto;min-height:36px;" onchange="cpChange('${esc(x.id)}', this.value)">
+            ${['Prévu', 'Demandé', 'Validé', 'Indemnisé'].map((k) => `<option ${k === x.status ? 'selected' : ''}>${k}</option>`).join('')}
+          </select>
+          <button type="button" class="danger" onclick="removeEntry('${esc(x.id)}')">Supprimer</button>
+        </div>
+      </div>`,
+    '<p class="muted">Aucun congé CIBTP enregistré.</p>'
+  );
+
+  const payments = items.filter((x) => x.kind === 'cppay16').sort((a, b) => b.date.localeCompare(a.date));
+  const payTotalFooter = payments.length
+    ? `<p class="muted mt-8">Total des versements : <b>${money(payments.reduce((n, x) => n + Number(x.net), 0))}</b></p>`
+    : '';
+  $('cpPayments').innerHTML = renderChronoFolders(
+    'cibtp_payments',
+    payments,
+    (x) => monthOf(x.date),
+    (x) => `<div class="result" style="display:flex;justify-content:space-between;align-items:center;margin:6px 0;"><span>${esc(x.date)} · <b style="color:var(--peach);">${money(x.net)}</b></span><button type="button" class="danger" onclick="removeEntry('${esc(x.id)}')">Supprimer</button></div>`,
+    '<p class="muted">Aucun versement enregistré.</p>'
+  ) + payTotalFooter;
+
+  const sim = (Number($('cpSim').value) || 0) * (Number($('cpRate').value) || 0);
+  const net = sim * ((Number($('cpRatio').value) || 0) / 100);
+  $('cpEstimate').innerHTML = `Brut estimé : <b>${money(sim)}</b> · Net estimé : <b style="color:var(--peach);">${money(net)}</b>`;
+}
+['cpSim', 'cpRate', 'cpRatio'].forEach((id) => $(id).addEventListener('input', renderCibtp));
+['cpStart', 'cpEnd'].forEach((id) => $(id).addEventListener('change', () => {
+  const n = countBusinessDays($('cpStart').value, $('cpEnd').value, 'work');
+  if (n !== '') $('cpDays').value = n;
+}));
+
+/* =========================================
+   BIBLE TECHNIQUE COMMUNE (ADMINS PUBLIENT, TOUS CONSULTENT)
+   ========================================= */
+async function extractPdfText(file) {
+  const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+  let fullText = '';
+  for (let p = 1; p <= pdf.numPages; p++) {
+    const content = await (await pdf.getPage(p)).getTextContent();
+    const clean = fixPdfEncoding(content.items.map((it) => it.str).join(' ').replace(/\s+/g, ' ').trim());
+    if (clean) fullText += `[Page ${p}] ${clean}\n`;
+  }
+  return { text: fullText.trim(), pages: pdf.numPages };
+}
+
+$('dFile').addEventListener('change', () => {
+  const f = $('dFile').files[0];
+  if (!f) return;
+  const cleanName = f.name.replace(/\.pdf$/i, '');
+  if (!$('dRef').value.trim()) $('dRef').value = cleanName;
+  if (!$('dTitle').value.trim()) $('dTitle').value = cleanName;
+});
+
+$('docForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!isAdmin()) {
+    alert('Action réservée aux administrateurs.');
+    return;
+  }
+  const f = $('dFile').files[0];
+  if (f && f.size > 15 * 1024 * 1024) {
+    alert('Le fichier PDF dépasse 15 Mo. Compresse-le avant de le publier.');
+    return;
+  }
+
+  $('addDocBtn').disabled = true;
+  let text = $('dText').value.trim();
+  let pages = 0;
+
+  try {
+    if (f) {
+      $('pdfStatus').textContent = `Analyse du PDF "${f.name}" en cours...`;
+      const extracted = await extractPdfText(f);
+      pages = extracted.pages || 0;
+      if (!text) text = extracted.text.slice(0, 400000);
+    } else if (text) {
+      text = fixPdfEncoding(text).slice(0, 400000);
+    }
+
+    $('pdfStatus').textContent = 'Publication dans la bibliothèque commune...';
+    await publishSharedDoc({
+      type: $('dType').value,
+      ref: $('dRef').value.trim(),
+      title: $('dTitle').value.trim(),
+      keys: $('dKeys').value.trim(),
+      text,
+      pages,
+      file: f || null
+    });
+
+    sharedDocs = await getSharedDocs();
+    e.target.reset();
+    $('pdfStatus').textContent = '✓ Document publié pour toute l’équipe.';
+    renderAll();
+  } catch (err) {
+    console.error(err);
+    $('pdfStatus').textContent = `Erreur lors de la publication : ${err.message || err}`;
+  } finally {
+    $('addDocBtn').disabled = false;
+  }
+});
+
+$('importPdfBtn').addEventListener('click', async () => {
+  if (!isAdmin()) {
+    alert('Action réservée aux administrateurs.');
+    return;
+  }
+  const files = Array.from($('pdfBulkInput').files || []);
+  if (!files.length) { $('pdfStatus').textContent = 'Sélectionne au moins un fichier PDF.'; return; }
+  $('importPdfBtn').disabled = true;
+  const type = $('pdfType').value;
+  let ok = 0;
+
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    if (f.size > 15 * 1024 * 1024) {
+      console.warn(`Ignoré (> 15 Mo) : ${f.name}`);
+      continue;
+    }
+    $('pdfStatus').textContent = `Analyse et publication de "${f.name}" (${i + 1}/${files.length})...`;
+    try {
+      const { text, pages } = await extractPdfText(f);
+      const cleanName = f.name.replace(/\.pdf$/i, '');
+      await publishSharedDoc({
+        type,
+        ref: cleanName,
+        title: `${cleanName}${pages ? ' (' + pages + ' pages)' : ''}`,
+        keys: '',
+        text: (text || '').slice(0, 400000),
+        pages,
+        file: f
+      });
+      ok++;
+    } catch (err) { console.error(err); }
+  }
+
+  sharedDocs = await getSharedDocs();
+  $('pdfBulkInput').value = '';
+  $('importPdfBtn').disabled = false;
+  $('pdfStatus').textContent = `✓ ${ok} fichier(s) PDF publié(s) dans la bibliothèque commune.`;
+  renderAll();
+});
+
+$('refreshDocsBtn').addEventListener('click', async () => {
+  $('refreshDocsBtn').disabled = true;
+  try {
+    sharedDocs = await getSharedDocs();
+    renderDocs();
+  } catch (err) {
+    console.error(err);
+    alert('Impossible de rafraîchir la bibliothèque.');
+  } finally {
+    $('refreshDocsBtn').disabled = false;
+  }
+});
+
+$('toggleDocListBtn').addEventListener('click', () => {
+  const hidden = $('docListBody').classList.toggle('hidden');
+  $('toggleDocListBtn').textContent = hidden ? 'Afficher tout' : 'Masquer tout';
+});
+
+$('clearDocSearchBtn').addEventListener('click', () => {
+  $('docSearch').value = '';
+  searchDocs();
+  $('docSearch').focus();
+});
+
+$('deleteAllDocsBtn').addEventListener('click', async () => {
+  if (!isAdmin()) return;
+  if (!sharedDocs.length || !confirm(`Supprimer les ${sharedDocs.length} document(s) de la bible technique pour toute l'équipe ?`)) return;
+  for (const doc of sharedDocs) await deleteSharedDoc(doc);
+  closeDocViewer();
+  sharedDocs = await getSharedDocs();
+  renderAll();
+});
+
+window.deleteSharedDocEntry = async (docId) => {
+  if (!isAdmin()) return;
+  const doc = sharedDocs.find((x) => x.id === docId);
+  if (!doc) return;
+  if (!confirm(`Supprimer "${doc.ref || doc.title}" de la bible technique pour toute l'équipe ?`)) return;
+  try {
+    await deleteSharedDoc(doc);
+    closeDocViewer();
+    sharedDocs = await getSharedDocs();
+    renderAll();
+  } catch (err) {
+    console.error(err);
+    alert(`Erreur lors de la suppression : ${err.message || err}`);
+  }
+};
+
+window.openSharedDocAtPage = async (docId, pageNum = 1) => {
+  const doc = sharedDocs.find((x) => x.id === docId);
+  if (!doc) return;
+  $('docViewerTitle').textContent = `${doc.ref || doc.title || doc.fileName} — Chargement...`;
+  $('docViewerHint').textContent = '';
+  $('docViewerContent').innerHTML = '<div class="empty">Chargement du PDF en cours...</div>';
+  $('docViewer').classList.remove('hidden');
+  goToPage('docs');
+  $('docViewer').scrollIntoView({ behavior: 'smooth' });
+
+  try {
+    const file = await getSharedDocFile(doc.id, doc.fileName || 'document.pdf');
+    if (!file) {
+      $('docViewerContent').innerHTML = '<div class="empty">Fichier PDF introuvable sur le serveur.</div>';
+      return;
+    }
+    if (currentPdfUrl) URL.revokeObjectURL(currentPdfUrl);
+    currentPdfUrl = URL.createObjectURL(file);
+    currentPdfPageUrl = `${currentPdfUrl}#page=${pageNum}&navpanes=0&view=FitH`;
+    $('docViewerTitle').textContent = `${doc.ref || doc.title || doc.fileName} — Page ${pageNum}`;
+    $('docViewerHint').textContent = $('docSearch').value.trim() ? `Astuce : Ctrl + F dans le PDF pour surligner « ${$('docSearch').value.trim()} ».` : '';
+    $('docViewerContent').innerHTML = `<iframe class="preview-pdf" src="${currentPdfPageUrl}"></iframe>`;
+  } catch (err) {
+    console.error(err);
+    $('docViewerContent').innerHTML = `<div class="empty">Erreur lors du chargement : ${esc(err.message || err)}</div>`;
+  }
+};
+
+window.downloadSharedDoc = async (docId) => {
+  const doc = sharedDocs.find((x) => x.id === docId);
+  if (!doc) return;
+  try {
+    const file = await getSharedDocFile(doc.id, doc.fileName || 'document.pdf');
+    if (!file) {
+      alert('Fichier PDF introuvable.');
+      return;
+    }
+    downloadBlob(doc.fileName || `${doc.ref || 'document'}.pdf`, file);
+  } catch (err) {
+    console.error(err);
+    alert(`Erreur lors du téléchargement : ${err.message || err}`);
+  }
+};
+
+window.openPdfAtPage = async (docId, pageNum = 1) => {
+  const doc = items.find((x) => x.id === docId);
+  const file = await getLocalPdf(docId);
+  if (!file) { alert('Fichier PDF absent sur cet appareil. Ré-importe-le une fois pour activer l’ouverture directe.'); return; }
+  if (currentPdfUrl) URL.revokeObjectURL(currentPdfUrl);
+  currentPdfUrl = URL.createObjectURL(file);
+  currentPdfPageUrl = file.type === 'application/pdf' ? `${currentPdfUrl}#page=${pageNum}&navpanes=0&view=FitH` : currentPdfUrl;
+  $('docViewerTitle').textContent = `${doc ? (doc.ref || doc.title || doc.fileName || doc.name) : 'Document'} ${file.type === 'application/pdf' ? '— Page ' + pageNum : ''}`;
+  $('docViewerHint').textContent = '';
+  $('docViewerContent').innerHTML = file.type.startsWith('image/')
+    ? `<img src="${currentPdfUrl}" style="max-width:100%;border-radius:12px;">`
+    : `<iframe class="preview-pdf" src="${currentPdfPageUrl}"></iframe>`;
+  $('docViewer').classList.remove('hidden');
+  goToPage('docs');
+  $('docViewer').scrollIntoView({ behavior: 'smooth' });
+};
+
+window.exportLocalFile = async (docId) => {
+  const doc = items.find((x) => x.id === docId);
+  const file = await getLocalPdf(docId);
+  if (!file) { alert('Fichier introuvable sur cet appareil.'); return; }
+  downloadBlob(file.name || doc?.fileName || 'document', file);
+};
+
+function closeDocViewer() {
+  $('docViewer').classList.add('hidden');
+  $('docViewerContent').innerHTML = '';
+  if (currentPdfUrl) { URL.revokeObjectURL(currentPdfUrl); currentPdfUrl = null; }
+  currentPdfPageUrl = null;
+}
+$('closeDocViewerBtn').addEventListener('click', closeDocViewer);
+$('openPdfTabBtn').addEventListener('click', () => { if (currentPdfPageUrl) window.open(currentPdfPageUrl, '_blank'); });
+
+function getPageNumber(text, idx) {
+  const m = (text || '').slice(0, Math.max(0, idx)).match(/\[Page (\d+)\]/g);
+  return m ? Number(m[m.length - 1].match(/\d+/)[0]) : 1;
+}
+
+function findBestMatch(doc, q, terms) {
+  const text = doc.text || '', norm = normalizeText(text);
+  const exact = norm.indexOf(q);
+  if (exact !== -1) return { score: 3, index: exact, page: getPageNumber(text, exact), inText: true };
+
+  const anchor = terms.find((t) => /\d/.test(t)) || terms.slice().sort((a, b) => b.length - a.length)[0];
+  let pos = 0;
+  while (anchor && (pos = norm.indexOf(anchor, pos)) !== -1) {
+    const win = norm.slice(Math.max(0, pos - 150), pos + anchor.length + 150);
+    if (terms.every((t) => win.includes(t))) return { score: 2, index: pos, page: getPageNumber(text, pos), inText: true };
+    pos += anchor.length;
+  }
+
+  const meta = normalizeText([doc.type, doc.ref, doc.title, doc.keys, doc.note, doc.fileName].join(' '));
+  if (terms.every((t) => meta.includes(t))) return { score: 1, index: 0, page: 1, inText: false };
+  return null;
+}
+
+function renderDocs() {
+  const admin = isAdmin();
+  $('docCountBadge').textContent = sharedDocs.length;
+  $('docList').innerHTML = sharedDocs.length
+    ? sharedDocs.map((x) => `
+        <div class="result" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+          <div>
+            <b>${esc(x.type)} · ${esc(x.ref)}</b> — ${esc(x.title)}
+            ${x.keys ? `<br><small class="muted">${esc(x.keys)}</small>` : ''}
+            ${x.publishedBy ? `<br><small class="muted">Publié par ${esc(x.publishedBy)}</small>` : ''}
+          </div>
+          <div class="actions">
+            ${x.hasPdf || x.fileName ? `<button type="button" class="primary" onclick="openSharedDocAtPage('${esc(x.id)}', 1)">Ouvrir le PDF</button>` : ''}
+            ${x.hasPdf || x.fileName ? `<button type="button" onclick="downloadSharedDoc('${esc(x.id)}')">Télécharger</button>` : ''}
+            ${admin ? `<button type="button" class="danger" onclick="deleteSharedDocEntry('${esc(x.id)}')">Supprimer</button>` : ''}
+          </div>
+        </div>`).join('')
+    : '<div class="empty">Aucun document publié dans la bible technique pour le moment.</div>';
+  searchDocs();
+}
+
+function searchDocs() {
+  const q = normalizeText($('docSearch').value).trim();
+  if (!q) { $('docResults').innerHTML = '<p class="muted" style="margin:0;">Tape un mot-clé pour rechercher dans les DTS/ISF publiés.</p>'; return; }
+  const terms = q.split(/\s+/);
+  const validTerms = [...new Set(terms.filter((t) => t.length >= 2))]
+    .sort((a, b) => b.length - a.length)
+    .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const highlightRe = validTerms.length ? new RegExp(`(${validTerms.join('|')})`, 'gi') : null;
+
+  const ranked = sharedDocs
+    .map((doc) => ({ doc, match: findBestMatch(doc, q, terms) }))
+    .filter((r) => r.match)
+    .sort((a, b) => b.match.score - a.match.score);
+
+  $('docResults').innerHTML = ranked.length
+    ? ranked.map(({ doc, match }) => {
+        let excerptHtml = '';
+        if (match.inText && doc.text) {
+          const start = Math.max(0, match.index - 80), end = Math.min(doc.text.length, match.index + 220);
+          let excerpt = esc(doc.text.slice(start, end));
+          if (highlightRe) {
+            excerpt = excerpt.replace(highlightRe, '<mark style="background:#f0be95;color:#1c140e;padding:0 3px;border-radius:4px;">$1</mark>');
+          }
+          excerptHtml = `<p style="margin:8px 0 0;font-size:14px;"><strong style="color:var(--peach);">[Page ${match.page}]</strong> …${excerpt}…</p>`;
+        } else if (doc.keys) {
+          excerptHtml = `<p class="muted" style="margin:6px 0 0;font-size:13.5px;">Mots-clés : ${esc(doc.keys)}</p>`;
+        }
+        return `
+          <div class="result">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <b>${esc(doc.type)} · ${esc(doc.ref)} — ${esc(doc.title)}</b>
+              ${doc.hasPdf || doc.fileName ? `<button type="button" class="primary" onclick="openSharedDocAtPage('${esc(doc.id)}', ${match.page})">Ouvrir page ${match.page} ↗</button>` : ''}
+            </div>
+            ${excerptHtml}
+          </div>`;
+      }).join('')
+    : '<div class="empty">Aucun passage précis trouvé.</div>';
+}
+
+$('docSearch').addEventListener('input', searchDocs);
+
+/* =========================================
+   ADMINISTRATIF : CONGÉS FS SIGNALING (SVG A4 EXACT), SIGNATURE & DOCS
+   ========================================= */
+const sigCanvas = $('leaveSignature'), sigCtx = sigCanvas.getContext('2d');
+let sigDown = false, sigInk = false;
+sigCtx.strokeStyle = '#172334';
+sigCtx.fillStyle = '#172334';
+sigCtx.lineWidth = 4;
+sigCtx.lineCap = 'round';
+sigCtx.lineJoin = 'round';
+
+const sigPt = (e) => {
+  const r = sigCanvas.getBoundingClientRect();
+  return [(e.clientX - r.left) * sigCanvas.width / r.width, (e.clientY - r.top) * sigCanvas.height / r.height];
+};
+
+function invalidateLeave() {
+  $('leavePreview').replaceChildren();
+}
+
+sigCanvas.addEventListener('pointerdown', (e) => {
+  if (sigDown) return;
+  e.preventDefault();
+  sigCanvas.setPointerCapture(e.pointerId);
+  sigDown = true;
+  sigInk = true;
+  invalidateLeave();
+  const [x, y] = sigPt(e);
+  sigCtx.beginPath();
+  sigCtx.arc(x, y, 2, 0, Math.PI * 2);
+  sigCtx.fill();
+  sigCtx.beginPath();
+  sigCtx.moveTo(x, y);
+});
+sigCanvas.addEventListener('pointermove', (e) => {
+  if (!sigDown) return;
+  sigCtx.lineTo(...sigPt(e));
+  sigCtx.stroke();
+});
+['pointerup', 'pointercancel', 'lostpointercapture'].forEach((ev) => sigCanvas.addEventListener(ev, () => { sigDown = false; }));
+
+$('clearLeaveSignature').addEventListener('click', () => {
+  sigCtx.clearRect(0, 0, sigCanvas.width, sigCanvas.height);
+  sigInk = false;
+  invalidateLeave();
+});
+$('leaveForm').addEventListener('input', invalidateLeave);
+
+function leaveEaster(y) {
+  const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4;
+  const f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3), h = (19 * a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const n = h + l - 7 * m + 114;
+  return new Date(Date.UTC(y, Math.floor(n / 31) - 1, (n % 31) + 1));
+}
+function leaveHolidays(y) {
+  const dates = ['01-01', '05-01', '05-08', '07-14', '08-15', '11-01', '11-11', '12-25'].map((d) => `${y}-${d}`);
+  [1, 39, 50].forEach((off) => { const d = leaveEaster(y); d.setUTCDate(d.getUTCDate() + off); dates.push(d.toISOString().slice(0, 10)); });
+  return new Set(dates);
+}
+function countBusinessDays(a, b, mode = 'work') {
+  if (!a || !b || a > b) return '';
+  let n = 0; const hol = new Map();
+  for (let d = new Date(`${a}T00:00:00Z`), end = new Date(`${b}T00:00:00Z`); d <= end; d.setUTCDate(d.getUTCDate() + 1)) {
+    const y = d.getUTCFullYear();
+    if (!hol.has(y)) hol.set(y, leaveHolidays(y));
+    if (d.getUTCDay() !== 0 && (mode === 'legal' || d.getUTCDay() !== 6) && !hol.get(y).has(d.toISOString().slice(0, 10))) n++;
+  }
+  return n;
+}
+function updateLeaveDays() {
+  if (!$('leaveEnd') || !$('leaveStart') || !$('leaveDays') || !$('leaveMode')) return;
+  $('leaveEnd').min = $('leaveStart').value;
+  $('leaveDays').value = countBusinessDays($('leaveStart').value, $('leaveEnd').value, $('leaveMode').value);
+  invalidateLeave();
+}
+['leaveStart', 'leaveEnd', 'leaveMode'].forEach((id) => {
+  if ($(id)) $(id).addEventListener('change', updateLeaveDays);
+});
+
+$('cancelLeave').addEventListener('click', () => {
+  if (!confirm('Annuler cette demande ?')) return;
+  const last = $('leaveLastName') ? $('leaveLastName').value : '';
+  const first = $('leaveFirstName') ? $('leaveFirstName').value : '';
+  const full = $('leaveName') ? $('leaveName').value : '';
+  $('leaveForm').reset();
+  if ($('leaveLastName')) $('leaveLastName').value = last;
+  if ($('leaveFirstName')) $('leaveFirstName').value = first;
+  if ($('leaveName')) $('leaveName').value = full;
+  $('clearLeaveSignature').click();
+  leaveMailText = '';
+});
+
+function buildFsLeaveSvg({ lastName, firstName, leaveType, startSlash, endSlash, todaySlash, note, sigDataUrl }) {
+  const normType = normalizeText(leaveType);
+  let checkX = 367;
+  if (normType.includes('non paye')) checkX = 155;
+  else if (normType.includes('paye')) checkX = 71;
+  else if (normType.includes('rtt')) checkX = 258;
+
+  const fields = [
+    [104, 196, lastName, 12],
+    [317, 196, firstName, 12],
+    [checkX, 253, '×', 16],
+    [88, 313, startSlash, 12],
+    [240, 313, endSlash, 12],
+    [385, 375, todaySlash, 12]
+  ];
+  if (note) fields.push([72, 278, note, 9]);
+
+  let svg = '<svg id="fsLeaveSvg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 595.32 841.92" style="display:block;width:100%;max-width:780px;height:auto;margin:0 auto;background:#fff;border-radius:10px;box-shadow:0 12px 32px rgba(0,0,0,0.35);">';
+  svg += '<image href="img/demande-absence-fs.png" width="595.32" height="841.92"/>';
+  for (const [x, y, text, size] of fields) {
+    svg += `<text x="${x}" y="${y}" dominant-baseline="hanging" font-family="Arial, Helvetica, sans-serif" font-size="${size}" fill="#172334">${esc(text)}</text>`;
+  }
+  if (sigDataUrl) {
+    svg += `<image href="${sigDataUrl}" x="130" y="373" width="190" height="55"/>`;
+  }
+  svg += '</svg>';
+  return svg;
+}
+
+$('leaveForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  try {
+    if ($('leaveEnd').value < $('leaveStart').value) { alert('Dates invalides.'); return; }
+    if (!sigInk) { alert('Signe la demande avant de la préparer.'); return; }
+
+    let lastName = $('leaveLastName') ? $('leaveLastName').value.trim() : '';
+    let firstName = $('leaveFirstName') ? $('leaveFirstName').value.trim() : '';
+    if (!lastName && !firstName && $('leaveName')) {
+      const parts = $('leaveName').value.trim().split(/\s+/);
+      lastName = parts.shift() || '';
+      firstName = parts.join(' ');
+    }
+
+    const leaveType = $('leaveType').value;
+    const startSlash = formatDateSlash($('leaveStart').value);
+    const endSlash = formatDateSlash($('leaveEnd').value);
+    const todaySlash = formatDateSlash(isoDate());
+    const note = $('leaveNote').value.trim();
+    if (note.length > 100) {
+      alert('Précisions trop longues pour le formulaire : limite de 100 caractères.');
+      return;
+    }
+    const sigDataUrl = sigCanvas.toDataURL('image/png');
+
+    leaveMailText = `Demande d'absence (${leaveType}) pour ${lastName} ${firstName} du ${startSlash} au ${endSlash} inclus.${note ? '\n' + note : ''}`;
+    $('leavePreview').innerHTML = buildFsLeaveSvg({
+      lastName, firstName, leaveType, startSlash, endSlash, todaySlash, note, sigDataUrl
+    }) + '<p class="muted mt-8" style="text-align:center;font-size:12px;">Formulaire FS original complété, à vérifier et joindre au mail.</p>';
+    $('leavePreview').scrollIntoView({ behavior: 'smooth' });
+  } catch (err) {
+    console.error(err);
+    alert('Erreur lors de la préparation de la demande : ' + (err.message || err));
+  }
+});
+
+window.printLeave = () => {
+  const svg = $('fsLeaveSvg');
+  if (!svg) { alert('Prépare et signe la demande avant de l’imprimer.'); return; }
+  const w = window.open('', '_blank');
+  if (!w) { alert('Autorise les fenêtres pop-up pour imprimer.'); return; }
+  w.document.write(`<html lang="fr"><head><meta charset="utf-8"><base href="${esc(location.href)}"><title>Demande d'absence — FS SIGNALING</title><style>@page{size:A4 portrait;margin:0;}body{margin:0;background:#fff;}svg{max-width:none!important;border-radius:0!important;box-shadow:none!important;}</style></head><body>${svg.outerHTML}</body></html>`);
+  w.document.close();
+  w.focus();
+  setTimeout(() => w.print(), 300);
+};
+
+window.draftLeaveMail = () => {
+  if (!leaveMailText) { alert('Prépare d’abord la demande.'); return; }
+  location.href = `mailto:?subject=${encodeURIComponent("Demande d'absence — FS SIGNALING")}&body=${encodeURIComponent('Bonjour,\n\n' + leaveMailText + '\n\nVeuillez trouver ma demande signée en pièce jointe.\n\nCordialement,')}`;
+};
+
+$('adminDocForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = $('adminDocFile').files[0];
+  if (!f) return;
+  const newId = await saveItem({ kind: 'admindoc', title: $('adminDocTitle').value.trim(), cat: $('adminDocCat').value, fileName: f.name, date: isoDate() });
+  await saveLocalPdf(newId, f);
+  items = await getAllItems();
+  e.target.reset();
+  renderAdminDocs();
+});
+
+function renderAdminDocs() {
+  const list = items.filter((x) => x.kind === 'admindoc').sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  $('adminDocList').innerHTML = list.length
+    ? list.map((x) => `
+        <div class="result" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+          <div><span class="tag">${esc(x.cat)}</span> <b>${esc(x.title)}</b> <small class="muted">· ${esc(x.fileName)}</small></div>
+          <div class="actions">
+            <button type="button" onclick="openPdfAtPage('${esc(x.id)}', 1)">Consulter</button>
+            <button type="button" onclick="exportLocalFile('${esc(x.id)}')">Exporter</button>
+            <button type="button" class="danger" onclick="removeEntry('${esc(x.id)}')">Supprimer</button>
+          </div>
+        </div>`).join('')
+    : '<p class="muted">Aucun document administratif enregistré.</p>';
+}
+
+/* =========================================
+   RAPPORTS MULTI-INSTALLATIONS & ARF
+   ========================================= */
+const baseTasks = ['Câblage', 'GC — Génie civil', 'Finition', 'Cossage', 'Pose de macarons', 'Fils isolés', 'Raccordement', 'Déroulage de câbles', 'Essais', 'Dépose', 'Maintenance'];
+function allTaskNames() { return [...new Set([...baseTasks, ...(settings.customTasks30 || [])])]; }
+function installations30(x) { const r = x.report29; return !r ? [] : Array.isArray(r.installations) ? r.installations : [r]; }
+
+window.loadReportAccess = () => {
+  const a = $('reportStart').value, b = $('reportEnd').value;
+  if (!a || !b || a > b) { alert('Sélectionne une période valide.'); return; }
+  const t = items.filter((x) => x.kind === 'time' && !isUnpaidAbsence(x) && x.date >= a && x.date <= b).sort((x, y) => x.date.localeCompare(y.date));
+  $('reportAccess').innerHTML = t.length
+    ? t.map((x) => `
+        <div class="result">
+          <b>${esc(x.date)} · ${esc(x.site || 'Chantier')}</b>
+          <div class="row mt-8">
+            <div class="field"><label>Début accès</label><input type="time" id="raS_${esc(x.id)}" value="${esc(x.trackStart || '')}"></div>
+            <div class="field"><label>Fin accès</label><input type="time" id="raE_${esc(x.id)}" value="${esc(x.trackEnd || '')}"></div>
+            <button type="button" onclick="saveTrackAccess('${esc(x.id)}')">Enregistrer</button>
+          </div>
+        </div>`).join('')
+    : '<p class="muted">Aucun pointage sur cette période.</p>';
+};
+
+window.saveTrackAccess = async (id) => {
+  const s = $('raS_' + id).value, e = $('raE_' + id).value;
+  if (Boolean(s) !== Boolean(e)) { alert('Renseigne les deux horaires ou laisse les deux vides.'); return; }
+  await updateItem(id, { trackStart: s, trackEnd: e, trackHours: calcDuration(s, e) });
+  items = await getAllItems();
+  alert('Accès aux voies enregistré.');
+};
+
+function listDaily29() {
+  const a = $('reportStart').value, b = $('reportEnd').value;
+  const t = items.filter((x) => x.kind === 'time' && !isUnpaidAbsence(x) && (!a || x.date >= a) && (!b || x.date <= b) && Number(x.hours) > 0).sort((x, y) => y.date.localeCompare(x.date));
+  $('dailyList29').innerHTML = t.length
+    ? t.map((x) => `
+        <div class="dailyLine29">
+          <span><b style="text-transform:capitalize;">${esc(dateFR(x.date))}</b><br><small class="muted">${esc(x.site || 'Chantier')} · ${esc(x.type)} · ${x.report29 ? 'Rapport enregistré' : 'À compléter'}</small></span>
+          <button type="button" onclick="openDaily29('${esc(x.id)}')">${x.report29 ? 'Modifier' : 'Ajouter'}</button>
+        </div>`).join('')
+    : '<p class="muted">Aucun pointage travaillé sur cette période.</p>';
+}
+['reportStart', 'reportEnd'].forEach((id) => $(id).addEventListener('change', listDaily29));
+
+function collect30() {
+  return [...$('dailyEditor29').querySelectorAll('.inst30')].map((el) => ({
+    scope: el.querySelector('.scope30').value,
+    ref: el.querySelector('.ref30').value.trim(),
+    tasks: [...el.querySelectorAll('.task29 button[aria-pressed="true"]')].map((b) => b.textContent),
+    pct: el.querySelector('.unknown30').checked ? null : Number(el.querySelector('.pct30').value),
+    note: el.querySelector('.note30').value.trim()
+  }));
+}
+
+window.gauge30 = (el) => {
+  const p = el.querySelector('.pct30').value, u = el.querySelector('.unknown30').checked;
+  el.querySelector('.value30').textContent = u ? 'Non renseigné' : `${p} %`;
+  el.querySelector('.bar30 i').style.width = `${u ? 0 : p}%`;
+};
+
+function paint30() {
+  $('instList30').innerHTML = draft30.map((r, i) => `
+    <section class="inst30">
+      <div class="row" style="justify-content:space-between;align-items:center;">
+        <h3 style="margin:0;">Installation ${i + 1}</h3>
+        ${draft30.length > 1 ? `<button type="button" class="danger" onclick="remove30(${i})">Retirer</button>` : ''}
+      </div>
+      <div class="row mt-12">
+        <div class="field"><label>Installation</label><select class="scope30">${['Guérite', 'Poste', 'Signal', 'Centre', 'Armoire', 'Chantier complet', 'Autre'].map((v) => `<option ${r.scope === v ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+        <div class="field"><label>Référence / nom</label><input class="ref30" value="${esc(r.ref || '')}" placeholder="Ex. Centre K, Signal 12..."></div>
+      </div>
+      <details open>
+        <summary>Travaux effectués</summary>
+        <div class="task29">${allTaskNames().map((v) => `<button type="button" aria-pressed="${(r.tasks || []).includes(v)}" onclick="this.setAttribute('aria-pressed', this.getAttribute('aria-pressed') !== 'true')">${esc(v)}</button>`).join('')}</div>
+        <button type="button" onclick="custom30(${i})">＋ Ajouter un type de travaux</button>
+      </details>
+      <div class="gauge30">
+        <div class="row" style="justify-content:space-between;"><b>Avancement global</b><strong class="value30" style="color:var(--peach);">${r.pct == null ? 'Non renseigné' : r.pct + ' %'}</strong></div>
+        <input class="pct30" type="range" min="0" max="100" step="1" value="${r.pct ?? 0}" oninput="this.closest('.inst30').querySelector('.unknown30').checked=false; gauge30(this.closest('.inst30'))">
+        <div class="bar30"><i style="width:${r.pct ?? 0}%"></i></div>
+        <label class="select31 mt-8" style="min-height:38px;padding:6px 12px;"><input class="unknown30" type="checkbox" ${r.pct == null ? 'checked' : ''} onchange="gauge30(this.closest('.inst30'))">Non renseigné</label>
+      </div>
+      <div class="field mt-12"><label>Observations / travaux restants</label><textarea class="note30">${esc(r.note || '')}</textarea></div>
+    </section>`).join('');
+}
+
+window.add30 = () => { draft30 = collect30(); draft30.push({ scope: 'Guérite', ref: '', tasks: [], pct: null, note: '' }); paint30(); };
+window.remove30 = (i) => { draft30 = collect30(); draft30.splice(i, 1); paint30(); };
+window.custom30 = async (i) => {
+  let v = prompt('Nom du nouveau type de travaux');
+  if (!v || !v.trim()) return;
+  v = v.trim().slice(0, 80);
+  draft30 = collect30();
+  settings.customTasks30 = [...new Set([...(settings.customTasks30 || []), v])];
+  await saveSettingsToStorage(settings);
+  draft30[i].tasks = [...new Set([...draft30[i].tasks, v])];
+  paint30();
+};
+
+window.openDaily29 = (id) => {
+  const x = items.find((v) => v.id === id && v.kind === 'time');
+  if (!x) return;
+  goToPage('reports');
+  draft30 = installations30(x).map((r) => ({ ...r }));
+  if (!draft30.length) draft30 = [{ scope: 'Guérite', ref: '', tasks: [], pct: null, note: '' }];
+  $('dailyEditor29').innerHTML = `
+    <div class="card" style="border-color:rgba(240,190,149,0.35);">
+      <h3 style="text-transform:capitalize;">${esc(dateFR(x.date))} · ${esc(x.site || 'Chantier')}</h3>
+      <div id="instList30"></div>
+      <button type="button" onclick="add30()">＋ Ajouter une installation</button>
+      <div class="row mt-16">
+        <div class="field"><label>Début accès voies</label><input id="trackA29" type="time" value="${esc(x.trackStart || '')}"></div>
+        <div class="field"><label>Fin accès voies</label><input id="trackB29" type="time" value="${esc(x.trackEnd || '')}"></div>
+      </div>
+      <div class="actions mt-16">
+        <button type="button" class="primary" onclick="saveDaily29('${esc(id)}')">Enregistrer le rapport</button>
+        <button type="button" onclick="$('dailyEditor29').replaceChildren()">Fermer</button>
+      </div>
+    </div>`;
+  paint30();
+  $('dailyEditor29').scrollIntoView({ behavior: 'smooth' });
+};
+
+window.saveDaily29 = async (id) => {
+  const a = $('trackA29').value, b = $('trackB29').value, rs = collect30();
+  if (Boolean(a) !== Boolean(b)) { alert('Renseigne les deux horaires d’accès.'); return; }
+  await updateItem(id, { trackStart: a, trackEnd: b, trackHours: calcDuration(a, b), report29: { ...rs[0], installations: rs } });
+  items = await getAllItems();
+  $('dailyEditor29').replaceChildren();
+  renderAll();
+  alert('Rapport enregistré.');
+};
+
+function build31() {
+  const a = $('reportStart').value, b = $('reportEnd').value;
+  if (!a || !b || a > b) { alert('Sélectionne une période valide.'); return null; }
+  const t = items.filter((x) => x.kind === 'time' && !isUnpaidAbsence(x) && x.date >= a && x.date <= b && (Number(x.hours) > 0 || Number(x.routeHours) > 0)).sort((x, y) => x.date.localeCompare(y.date));
+  const f = items.filter((x) => x.kind === 'site' && x.date >= a && x.date <= b && ['ARF', 'Photo chantier'].includes(x.type));
+  const days = new Set(t.filter((x) => Number(x.hours) > 0).map((x) => x.date)).size;
+  const lines = [`Période : ${dateFR(a)} au ${dateFR(b)}`, `Jours travaillés : ${days}`, '', '1. POINTAGES'];
+  t.forEach((x) => {
+    const slots = x.amStart ? [[x.amStart, x.amEnd], [x.pmStart, x.pmEnd]] : [[x.start, x.end]];
+    lines.push(`${dateFR(x.date)} — ${x.site || 'Chantier'} — ${x.type} | ${slots.filter((z) => z[0] && z[1]).map((z) => z.join('–')).join(' / ')} | Travail : ${hoursLabel(Number(x.hours) || 0)} | Route : ${hoursLabel(Number(x.routeHours) || 0)}`);
+  });
+  lines.push(`Total travail : ${hoursLabel(t.reduce((n, x) => n + (Number(x.hours) || 0), 0))}`, `Total route : ${hoursLabel(t.reduce((n, x) => n + (Number(x.routeHours) || 0), 0))}`, '', '2. RAPPORTS D’INTERVENTION');
+  const latest = new Map();
+  t.filter((x) => Number(x.hours) > 0).forEach((x) => {
+    lines.push('', `${dateFR(x.date)} — ${x.site || 'Chantier'}`);
+    const rs = installations30(x);
+    if (!rs.length) lines.push('Rapport non renseigné.');
+    rs.forEach((r) => {
+      lines.push(`Installation : ${r.scope}${r.ref ? ' — ' + r.ref : ''}`, `Travaux : ${(r.tasks || []).join(', ') || 'Non renseignés'}`);
+      if (r.pct != null) {
+        lines.push(`Avancement global : ${r.pct} %`);
+        latest.set(`${x.site}|${r.scope}|${r.ref}`, { x, r });
+      }
+      if (r.note) lines.push(`Observations : ${r.note}`);
+    });
+    if (x.trackStart && x.trackEnd) lines.push(`Accès voies : ${x.trackStart}–${x.trackEnd}`);
+  });
+  if (latest.size) {
+    lines.push('', '3. DERNIERS AVANCEMENTS');
+    for (const { x, r } of latest.values()) lines.push(`${x.site || 'Chantier'} — ${r.scope} ${r.ref || ''} : ${r.pct} % (${x.date})`);
+  }
+  lines.push('', `Pièces à joindre : ${f.map((x) => `${x.date} — ${x.fileName || x.name}`).join('; ') || 'Aucune pièce enregistrée'}`);
+
+  $('reportFiles').innerHTML = f.length
+    ? f.map((x) => `<div class="result" style="display:flex;justify-content:space-between;align-items:center;"><span>${esc(x.date)} · ${esc(x.fileName || x.name)}</span>${x.fileName ? `<button type="button" onclick="exportLocalFile('${esc(x.id)}')">Exporter</button>` : ''}</div>`).join('')
+    : '<p class="muted">Aucune ARF datée sur cette période.</p>';
+
+  const body = lines.join('\n');
+  $('reportPreview').textContent = body;
+  $('reportPreview').classList.remove('hidden');
+  return { body, a, b };
+}
+
+window.preview31 = () => { const r = build31(); if (r) $('reportPreview').scrollIntoView({ behavior: 'smooth' }); return r; };
+window.print31 = () => {
+  const r = build31(); if (!r) return;
+  const w = window.open('', '_blank');
+  w.document.write(`<html lang="fr"><head><meta charset="utf-8"><title>Rapport de chantier</title></head><body style="font-family:Arial,sans-serif;padding:30px;white-space:pre-wrap;">${esc(r.body)}</body></html>`);
+  w.document.close(); w.print();
+};
+window.mail31 = () => {
+  const r = preview31(); if (!r) return;
+  $('mailSubject31').value = `Pointages et rapport — ${r.a} au ${r.b}`;
+  $('mailBody31').value = `Bonjour,\n\nVeuillez trouver mes pointages et mon rapport d'intervention.\n\n${r.body}\n\nCordialement,\n`;
+  $('mailPanel31').classList.remove('hidden');
+  $('mailPanel31').scrollIntoView({ behavior: 'smooth' });
+};
+window.send31 = () => {
+  location.href = `mailto:?subject=${encodeURIComponent($('mailSubject31').value)}&body=${encodeURIComponent($('mailBody31').value)}`;
+};
+
+$('siteForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = $('sFile').files[0];
+  const newId = await saveItem({ kind: 'site', date: $('sDate').value, name: $('sName').value.trim(), type: $('sType').value, note: $('sNote').value.trim(), fileName: f ? f.name : '' });
+  if (f) await saveLocalPdf(newId, f);
+  items = await getAllItems();
+  e.target.reset();
+  $('sDate').value = isoDate();
+  renderSites();
+});
+
+function renderSites() {
+  const list = items.filter((x) => x.kind === 'site').sort((a, b) => b.date.localeCompare(a.date));
+  $('siteList').innerHTML = renderChronoFolders(
+    'sites',
+    list,
+    (x) => monthOf(x.date),
+    (x) => `
+      <div class="result" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin:6px 0;">
+        <div>
+          <b>${esc(x.date)} · <span class="tag">${esc(x.type)}</span> · ${esc(x.name)}</b>
+          ${x.note ? `<p class="muted" style="margin:6px 0 0;">${esc(x.note)}</p>` : ''}
+        </div>
+        <div class="actions">
+          ${x.fileName ? `<button type="button" onclick="openPdfAtPage('${esc(x.id)}', 1)">Voir</button>` : ''}
+          <button type="button" class="danger" onclick="removeEntry('${esc(x.id)}')">Supprimer</button>
+        </div>
+      </div>`,
+    '<p class="muted">Aucun document de chantier enregistré.</p>'
+  );
+}
+
+/* =========================================
+   SUPPRESSION, PARAMÈTRES & EXPORT JSON
+   ========================================= */
+function updateSettingsPreview() {
+  const el = $('settingsBasePreview');
+  if (!el) return;
+  const r = parseDecimal($('rate')?.value, Number(settings.rate) || 0);
+  const nr = parseDecimal($('nightRate')?.value, Number(settings.nightRate) || 0);
+  const baseBrut = 151.67 * r;
+  const dayBrut = 7 * r;
+  const nightBonusH = r * (nr / 100);
+  el.innerHTML = `Base brute mensuelle (151,67 h) : <b style="color:var(--peach);">${money(baseBrut)}</b> · Brut journalier (7 h) : <b>${money(dayBrut)}</b> · Majoration nuit (+${nr} %) : <b>+${money(nightBonusH)} / h</b>`;
+}
+
+['rate', 'nightRate', 'gdRate', 'mealRate'].forEach((id) => {
+  if ($(id)) $(id).addEventListener('input', updateSettingsPreview);
+});
+
+window.removeEntry = async (id) => {
+  if (!confirm('Supprimer cet élément ?')) return;
+  await deleteItem(id);
+  await deleteLocalPdf(id).catch(() => {});
+  if (activeClaimId === id) activeClaimId = null;
+  items = await getAllItems();
+  renderAll();
+};
+
+$('saveSettings').addEventListener('click', async () => {
+  const rate = parseDecimal($('rate').value, NaN);
+  const nightRate = parseDecimal($('nightRate').value, NaN);
+  const gdRate = parseDecimal($('gdRate').value, NaN);
+  const mealRate = parseDecimal($('mealRate').value, NaN);
+
+  if (!Number.isFinite(rate) || rate <= 0) {
+    alert('Renseigne un taux horaire brut valide (supérieur à 0).');
+    return;
+  }
+  if (!Number.isFinite(nightRate) || nightRate < 0 || !Number.isFinite(gdRate) || gdRate < 0 || !Number.isFinite(mealRate) || mealRate < 0) {
+    alert('Vérifie les valeurs saisies dans les réglages.');
+    return;
+  }
+
+  settings = {
+    ...settings,
+    rate,
+    nightRate,
+    gdRate,
+    mealRate
+  };
+  await saveSettingsToStorage(settings);
+  if ($('cpRate')) $('cpRate').value = (7 * settings.rate).toFixed(2);
+  renderAll();
+  alert(`Réglages enregistrés. Nouvelle base brute mensuelle (151,67 h) : ${money(151.67 * settings.rate)}.`);
+});
+
+$('exportBtn').addEventListener('click', () => {
+  const blob = new Blob([JSON.stringify({ app: 'MON ESPACE PRO', version: 3, exportedAt: new Date().toISOString(), settings, items }, null, 2)], { type: 'application/json' });
+  downloadBlob(`mon-espace-pro-${isoDate()}.json`, blob);
+});
+
+$('importFile').addEventListener('change', async (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  try {
+    const data = JSON.parse(await f.text());
+    for (const x of data.items || []) {
+      if (x.id) await updateItem(x.id, x);
+      else await saveItem(x);
+    }
+    if (data.settings) {
+      settings = { ...DEFAULT_SETTINGS, ...data.settings };
+      await saveSettingsToStorage(settings);
+      $('rate').value = settings.rate;
+      $('nightRate').value = settings.nightRate;
+      $('gdRate').value = settings.gdRate;
+      $('mealRate').value = settings.mealRate;
+      if ($('cpRate')) $('cpRate').value = (7 * Number(settings.rate)).toFixed(2);
+    }
+    items = await getAllItems();
+    renderAll();
+    alert('Import terminé.');
+  } catch { alert('Fichier JSON invalide.'); }
+});
+
+/* =========================================
+   INITIALISATION
+   ========================================= */
+async function initApp() {
+  initFields17();
+  userProfile = await loadUserProfile();
+  applyRoleUI();
+  accountTab('profile');
+
+  settings = await loadSettings();
+  items = await getAllItems();
+  try {
+    sharedPlannings = await getSharedPlannings();
+  } catch (err) {
+    console.warn('Impossible de charger les plannings communs :', err);
+    sharedPlannings = [];
+  }
+  try {
+    sharedDocs = await getSharedDocs();
+  } catch (err) {
+    console.warn('Impossible de charger la bible technique commune :', err);
+    sharedDocs = [];
+  }
+  if (isAdmin()) {
+    try {
+      invites = await getInvites();
+    } catch (err) {
+      console.warn('Impossible de charger les invitations :', err);
+      invites = [];
+    }
+  } else {
+    invites = [];
+  }
+
+  $('rate').value = settings.rate;
+  $('nightRate').value = settings.nightRate;
+  $('gdRate').value = settings.gdRate;
+  $('mealRate').value = settings.mealRate;
+  if ($('cpRate')) $('cpRate').value = (7 * Number(settings.rate)).toFixed(2);
+  updateSettingsPreview();
+
+  const today = isoDate();
+  const ym = today.slice(0, 7);
+  selectedCalDate = today;
+  $('agDate').value = today;
+  $('planWeek').value = plusDays(mondayOf(today), 7);
+  updatePlanWeekNum();
+  $('tDate').value = today;
+  $('sDate').value = today;
+  $('reportStart').value = mondayOf(today);
+  $('reportEnd').value = plusDays(mondayOf(today), 6);
+  $('gdMonth').value = addMonths(ym, -1);
+  $('salaryMonth').value = ym;
+  $('cmpMonth').value = ym;
+  $('payMonth').value = ym;
+
+  routeDefaults19();
+  payTab('forecast');
+  renderAll();
+}
