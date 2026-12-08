@@ -5,14 +5,12 @@
   color-scheme: dark;
   --bg: #0a0d13;
   --surface: rgba(23, 28, 37, 0.76);
-  --surface-solid: #151a23;
   --input-bg: #0d1118;
   --border: rgba(255, 255, 255, 0.075);
   --border-strong: rgba(255, 255, 255, 0.14);
   --txt: #f4f6f9;
   --muted: #9aa5b4;
   --peach: #f0be95;
-  --peach-2: #e79e6c;
   --peach-soft: rgba(240, 190, 149, 0.14);
   --peach-dark: #1d140e;
   --danger-bg: rgba(220, 76, 70, 0.14);
@@ -37,7 +35,6 @@ body {
     radial-gradient(ellipse 45% 45% at 8% 100%, rgba(36, 52, 76, 0.25) 0%, transparent 70%);
   background-attachment: fixed;
 }
-body.no-scroll { overflow: hidden; }
 
 .hidden { display: none !important; }
 .mt-8 { margin-top: 8px; }
@@ -136,10 +133,6 @@ button:hover, .btn:hover {
   border-color: rgba(240, 190, 149, 0.45);
   transform: translateY(-1px);
 }
-button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
-  outline: 2px solid var(--peach);
-  outline-offset: 2px;
-}
 button.primary {
   background: linear-gradient(135deg, #f5cfa9 0%, #e8a271 100%);
   color: var(--peach-dark);
@@ -180,6 +173,10 @@ input:focus, select:focus, textarea:focus {
   outline: none;
   border-color: rgba(240, 190, 149, 0.55);
   background: #0c1018;
+}
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: 2px solid var(--peach);
+  outline-offset: 2px;
 }
 textarea { min-height: 94px; resize: vertical; }
 label { display: block; color: var(--muted); font-size: 13px; margin-bottom: 5px; }
@@ -278,7 +275,7 @@ main { min-width: 0; width: 100%; }
 h3 { margin: 0 0 10px; font-size: 17px; font-weight: 700; letter-spacing: -0.015em; }
 
 /* --- CARTES ÉCLIPSE --- */
-.card, .dashboard-panel {
+.card {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
@@ -386,46 +383,33 @@ details.drawer-box[open] > summary.drawer-summary > span:first-child::before {
   border-top: 1px solid var(--border);
 }
 
-/* --- BLOC PLANNING & AGENDA (MODE AGRANDI & RÉDUIT SUR ACCUEIL) --- */
-.planning-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 80;
-  background: rgba(5, 8, 13, 0.78);
-  backdrop-filter: blur(8px);
-}
-.planning-hub.expanded {
-  position: fixed;
-  inset: 22px;
-  z-index: 90;
-  margin: 0;
-  max-width: none;
-  overflow-y: auto;
-  background: rgba(17, 22, 31, 0.97);
-  border-color: rgba(240, 190, 149, 0.35);
-  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.75);
-}
-.planning-hub.expanded .cal-cell {
-  min-height: 120px;
-  padding: 12px;
-}
+/* --- APERÇU PLANNING & BARRE DE SÉLECTION --- */
 .plan-canvas-wrap {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  align-items: center;
-  overflow-x: auto;
+  align-items: flex-start;
+  overflow: auto;
+  max-height: 74vh;
   padding: 4px 0;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.plan-canvas-wrap.dragging {
+  cursor: grabbing;
 }
 .plan-page-canvas {
   width: 100%;
   max-width: none;
   height: auto;
+  margin: 0 auto;
   flex-shrink: 0;
   border-radius: 12px;
   border: 1px solid var(--border);
   background: #fff;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+  -webkit-user-drag: none;
 }
 #planViewer .preview-pdf {
   height: 520px;
@@ -609,7 +593,90 @@ details.drawer-box[open] > summary.drawer-summary > span:first-child::before {
 .pay-tabs button:hover { background: rgba(255, 255, 255, 0.06); color: #fff; }
 .pay-tabs button.active { background: rgba(240, 190, 149, 0.16); color: var(--peach); }
 
-/* --- CALENDRIER AGENDA PERSONNALISÉ --- */
+/* --- BARRE D'OUTILS & CALENDRIER AGENDA PERSONNALISÉ --- */
+.cal-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.cal-title {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  text-transform: capitalize;
+}
+.cal-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.cal-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: var(--radius-pill);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+}
+.cal-segmented button {
+  min-height: 34px;
+  padding: 6px 15px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  transform: none;
+}
+.cal-segmented button:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--txt);
+}
+.cal-segmented button.active {
+  background: linear-gradient(135deg, #f5cfa9 0%, #e8a271 100%);
+  color: var(--peach-dark);
+  font-weight: 700;
+  box-shadow: 0 4px 14px rgba(232, 162, 113, 0.22);
+}
+.cal-nav-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: var(--radius-pill);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+}
+.cal-nav-pill button {
+  min-height: 34px;
+  padding: 6px 13px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--txt);
+  font-size: 13px;
+  font-weight: 600;
+  transform: none;
+}
+.cal-nav-pill button:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--peach);
+}
+.cal-nav-pill #calPrev,
+.cal-nav-pill #calNext {
+  min-width: 34px;
+  padding: 6px 10px;
+  font-size: 16px;
+  line-height: 1;
+}
+
 .cal-weekdays {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
@@ -748,6 +815,26 @@ details.drawer-box[open] > summary.drawer-summary > span:first-child::before {
 .gain27 strong { color: var(--peach); }
 .editor27 { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 
+/* --- CONFIRMATION DISCRÈTE RAPPORT JOURNALIER --- */
+.report-ok {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: var(--radius-pill);
+  background: rgba(110, 200, 145, 0.13);
+  border: 1px solid rgba(110, 200, 145, 0.28);
+  color: #8fe3af;
+  font-size: 12px;
+  font-weight: 600;
+  vertical-align: middle;
+}
+.report-ok-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
 /* --- RAPPORTS --- */
 .task29 button[aria-pressed="true"] {
   background: linear-gradient(135deg, #f5cfa9, #e8a271);
@@ -794,13 +881,13 @@ footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: c
   .sidebar-kicker { display: none; }
   .sidebar button { width: auto; white-space: nowrap; padding: 10px 15px; min-height: 40px; }
   .grid-3 { grid-template-columns: 1fr; }
-  .planning-hub.expanded { inset: 10px; }
 }
 @media (max-width: 680px) {
   .topbar { padding: 0 14px; }
   .brand-title { font-size: 15px; }
   .grid-4, .grid-5, .grid-2, .pick28, .shift-picks, .annual-meta, .details27 { grid-template-columns: 1fr; }
   .pay-tabs { grid-template-columns: 1fr 1fr; }
+  .cal-controls { width: 100%; justify-content: space-between; }
   .cal-cell { min-height: 68px; padding: 6px; }
   .cal-badge { font-size: 10px; padding: 2px 4px; }
   input, select, textarea { font-size: 16px; }

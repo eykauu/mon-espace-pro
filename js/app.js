@@ -13,11 +13,12 @@ let invites = [];
 let userProfile = { uid: '', email: '', role: 'user' };
 let settings = { ...DEFAULT_SETTINGS };
 let isRegistering = false;
-let isPlanningExpanded = false;
 let isPlanViewerCollapsed = false;
+let isReportAccessOpen = false;
 let currentPlanId = null;
 let planZoomPct = 100;
 let currentPayId = null;
+let currentDocId = null;
 let planLoadSeq = 0;
 let weekOffset = 0;
 let annualOffset = 0;
@@ -34,6 +35,8 @@ let draft30 = [];
 let activeClaimId = null;
 let cmpLoadSeq = 0;
 const openArchiveFolders = new Set();
+
+const REPORT_OK_BADGE = '<span class="report-ok" title="Rapport journalier enregistré"><svg class="report-ok-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.5 2.3 2.3 4.7-5.1"/></svg>Rapport enregistré</span>';
 
 const $ = (id) => document.getElementById(id);
 const isAdmin = () => userProfile?.role === 'admin';
@@ -57,7 +60,7 @@ function accentInsensitivePattern(term) {
   const map = {
     a: '[aàâä]', e: '[eéèêë]', i: '[iîï]', o: '[oôö]', u: '[uùûü]', c: '[cç]', y: '[yÿ]'
   };
-  return normalizeText(term).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/[aeiouc y]/g, (ch) => map[ch] || ch);
+  return normalizeText(term).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/[aeioucy]/g, (ch) => map[ch] || ch);
 }
 
 function highlightExcerpt(rawText, terms) {
@@ -211,7 +214,21 @@ async function copyText(text) {
 window.toggleArchiveFolder = (key) => {
   if (openArchiveFolders.has(key)) openArchiveFolders.delete(key);
   else openArchiveFolders.add(key);
-  renderAll(true);
+
+  const scope = String(key || '').split(':')[0];
+  const scopeRenderers = {
+    plans: renderPlanPdfs,
+    times: renderTimes,
+    gd_months: renderSalary,
+    payslips: renderPayslips,
+    claims_saved: claimRender,
+    claims_history: claimRender,
+    cibtp_leaves: renderCibtp,
+    cibtp_payments: renderCibtp,
+    sites: renderSites
+  };
+  if (scopeRenderers[scope]) scopeRenderers[scope]();
+  else renderAll(true);
 };
 
 function renderChronoFolders(scopeKey, entries, getYm, renderItem, emptyHtml = '<div class="empty">Aucun élément enregistré.</div>', yearOnlyForPastYears = false) {
@@ -335,6 +352,25 @@ function renderChronoFolders(scopeKey, entries, getYm, renderItem, emptyHtml = '
 /* =========================================
    AUTHENTIFICATION, INSCRIPTION PAR INVITATION & RÔLES
    ========================================= */
+function clearSessionState() {
+  items = [];
+  sharedPlannings = [];
+  sharedDocs = [];
+  invites = [];
+  userProfile = { uid: '', email: '', role: 'user' };
+  settings = { ...DEFAULT_SETTINGS };
+  activeClaimId = null;
+  leaveMailText = '';
+  draft30 = [];
+  isReportAccessOpen = false;
+  openArchiveFolders.clear();
+  if ($('reportAccessCard')) $('reportAccessCard').classList.add('hidden');
+  if ($('toggleReportAccessBtn')) $('toggleReportAccessBtn').textContent = 'Afficher les accès voies';
+  resetPlanViewer();
+  closeDocViewer();
+  closePayViewer();
+}
+
 window.authTab = (tab) => {
   const isReg = tab === 'register';
   if ($('panel-auth-login')) $('panel-auth-login').classList.toggle('hidden', isReg);
@@ -435,10 +471,7 @@ auth.onAuthStateChanged(async (user) => {
     $('appShell').classList.remove('hidden');
     await initApp();
   } else {
-    if (isPlanningExpanded) toggleExpandPlanning(false);
-    resetPlanViewer();
-    closeDocViewer();
-    closePayViewer();
+    clearSessionState();
     $('appShell').classList.add('hidden');
     $('authScreen').classList.remove('hidden');
     checkUrlInvite();
@@ -647,9 +680,6 @@ function renderInvites() {
    NAVIGATION
    ========================================= */
 window.goToPage = (pageId) => {
-  if (isPlanningExpanded && pageId !== 'home') {
-    toggleExpandPlanning(false);
-  }
   document.querySelectorAll('.page').forEach((sec) => sec.classList.add('hidden'));
   const target = $(pageId);
   if (target) target.classList.remove('hidden');
@@ -1017,30 +1047,79 @@ function cropCanvasWhiteSpace(sourceCanvas, pad = 16) {
   const srcCtx = sourceCanvas.getContext('2d', { willReadFrequently: true });
   const { data } = srcCtx.getImageData(0, 0, width, height);
 
-  let top = height;
-  let bottom = -1;
-  let left = width;
-  let right = -1;
+  const rowHasContent = new Uint8Array(height);
+  const rowLeft = new Int32Array(height).fill(width);
+  const rowRight = new Int32Array(height).fill(-1);
 
   for (let y = 0; y < height; y++) {
     const rowOffset = y * width * 4;
+    let count = 0;
+    let minX = width;
+    let maxX = -1;
     for (let x = 0; x < width; x++) {
       const i = rowOffset + x * 4;
       const a = data[i + 3];
-      if (a < 10) continue;
+      if (a < 20) continue;
       const r = data[i];
       const g = data[i + 1];
       const b = data[i + 2];
-      if (r < 248 || g < 248 || b < 248) {
-        if (y < top) top = y;
-        if (y > bottom) bottom = y;
-        if (x < left) left = x;
-        if (x > right) right = x;
+      if (r < 238 || g < 238 || b < 238) {
+        count++;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+      }
+    }
+    if (count >= 2) {
+      rowHasContent[y] = 1;
+      rowLeft[y] = minX;
+      rowRight[y] = maxX;
+    }
+  }
+
+  let top = -1;
+  let bottom = -1;
+  for (let y = 0; y < height; y++) {
+    if (rowHasContent[y]) {
+      if (top === -1) top = y;
+      bottom = y;
+    }
+  }
+
+  if (top === -1 || bottom < top) return sourceCanvas;
+
+  // Supprime les pieds de page isolés (ex. numéro de page, date) séparés par un grand vide blanc
+  const minGap = Math.max(36, Math.round(height * 0.055));
+  const maxFooterHeight = Math.round(height * 0.06);
+  let trimmed = true;
+  while (trimmed) {
+    trimmed = false;
+    let footerStart = bottom;
+    while (footerStart > top && rowHasContent[footerStart - 1]) {
+      footerStart--;
+    }
+    const footerHeight = bottom - footerStart + 1;
+    if (footerHeight <= maxFooterHeight && footerStart > top) {
+      let prevContent = footerStart - 1;
+      while (prevContent > top && !rowHasContent[prevContent]) {
+        prevContent--;
+      }
+      const gap = footerStart - prevContent - 1;
+      if (gap >= minGap && prevContent >= top) {
+        bottom = prevContent;
+        trimmed = true;
       }
     }
   }
 
-  if (bottom < top || right < left) return sourceCanvas;
+  let left = width;
+  let right = -1;
+  for (let y = top; y <= bottom; y++) {
+    if (!rowHasContent[y]) continue;
+    if (rowLeft[y] < left) left = rowLeft[y];
+    if (rowRight[y] > right) right = rowRight[y];
+  }
+
+  if (right < left) return sourceCanvas;
 
   const cropX = Math.max(0, left - pad);
   const cropY = Math.max(0, top - pad);
@@ -1091,31 +1170,6 @@ window.toggleCollapsePlanViewer = (forceState) => {
   content.classList.toggle('hidden', next);
   if (btn) btn.textContent = next ? '▸ Afficher' : '▾ Réduire';
 };
-
-window.toggleExpandPlanning = (forceState) => {
-  const card = $('homePlanningCard');
-  const backdrop = $('planningBackdrop');
-  if (!card) return;
-  const next = typeof forceState === 'boolean' ? forceState : !isPlanningExpanded;
-  isPlanningExpanded = next;
-  card.classList.toggle('expanded', next);
-  if (backdrop) backdrop.classList.toggle('hidden', !next);
-  document.body.classList.toggle('no-scroll', next);
-  if (next && isPlanViewerCollapsed) {
-    toggleCollapsePlanViewer(false);
-  }
-  if ($('closeExpandPlanningBtn')) $('closeExpandPlanningBtn').classList.toggle('hidden', !next);
-};
-
-if ($('planningBackdrop')) {
-  $('planningBackdrop').addEventListener('click', () => toggleExpandPlanning(false));
-}
-
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && isPlanningExpanded) {
-    toggleExpandPlanning(false);
-  }
-});
 
 window.planTab = (tab) => {
   ['company', 'agenda'].forEach((k) => {
@@ -1207,6 +1261,45 @@ $('refreshPlansBtn').addEventListener('click', async () => {
   }
 });
 
+function enablePlanPan(wrap) {
+  let isDown = false;
+  let startX = 0;
+  let startY = 0;
+  let scrollLeft = 0;
+  let scrollTop = 0;
+
+  wrap.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'touch' || e.button !== 0) return;
+    isDown = true;
+    wrap.classList.add('dragging');
+    wrap.setPointerCapture(e.pointerId);
+    startX = e.clientX;
+    startY = e.clientY;
+    scrollLeft = wrap.scrollLeft;
+    scrollTop = wrap.scrollTop;
+    e.preventDefault();
+  });
+
+  wrap.addEventListener('pointermove', (e) => {
+    if (!isDown) return;
+    wrap.scrollLeft = scrollLeft - (e.clientX - startX);
+    wrap.scrollTop = scrollTop - (e.clientY - startY);
+  });
+
+  const stopDrag = (e) => {
+    if (!isDown) return;
+    isDown = false;
+    wrap.classList.remove('dragging');
+    if (e && wrap.hasPointerCapture?.(e.pointerId)) {
+      wrap.releasePointerCapture(e.pointerId);
+    }
+  };
+
+  wrap.addEventListener('pointerup', stopDrag);
+  wrap.addEventListener('pointercancel', stopDrag);
+  wrap.addEventListener('lostpointercapture', stopDrag);
+}
+
 window.openPlanPdf = async (id, options = {}) => {
   const { scroll = true } = options;
   const plan = sharedPlannings.find((x) => x.id === id);
@@ -1250,6 +1343,7 @@ window.openPlanPdf = async (id, options = {}) => {
 
     const wrap = document.createElement('div');
     wrap.className = 'plan-canvas-wrap';
+    enablePlanPan(wrap);
 
     const containerWidth = Math.max(320, ($('planViewerContent')?.clientWidth || 800) - 8);
     const scaleFactor = Math.min(3, Math.max(2, (window.devicePixelRatio || 1) * 1.5));
@@ -1371,14 +1465,18 @@ function syncSelectedCalUI() {
   if ($('agendaDrawerDateHint')) {
     $('agendaDrawerDateHint').textContent = formatDateSlash(activeDate);
   }
-  if ($('calWeekToggle')) {
-    $('calWeekToggle').classList.toggle('primary', calWeekMode);
-    $('calWeekToggle').textContent = calWeekMode ? 'Mois complet' : 'Semaine en cours';
+  if ($('calModeMonth')) {
+    $('calModeMonth').classList.toggle('active', !calWeekMode);
+  }
+  if ($('calModeWeek')) {
+    $('calModeWeek').classList.toggle('active', calWeekMode);
   }
 }
 
-window.toggleCalWeekView = () => {
-  calWeekMode = !calWeekMode;
+window.setCalViewMode = (isWeek) => {
+  const next = Boolean(isWeek);
+  if (calWeekMode === next) return;
+  calWeekMode = next;
   if (calWeekMode) {
     const anchor = selectedCalDate || isoDate();
     const curMon = mondayOf(isoDate());
@@ -1582,7 +1680,6 @@ window.selectCalDay = (dateStr) => {
 
 window.pointSelectedCalDate = () => {
   const targetDate = selectedCalDate || $('agDate')?.value || isoDate();
-  if (isPlanningExpanded) toggleExpandPlanning(false);
   goToPage('times');
   $('tDate').value = targetDate;
   routeDefaults19();
@@ -1645,7 +1742,6 @@ $('agendaForm').addEventListener('submit', async (e) => {
 window.agendaToPointage = (id) => {
   const ev = items.find((x) => x.id === id && x.kind === 'agenda');
   if (!ev) return;
-  if (isPlanningExpanded) toggleExpandPlanning(false);
   goToPage('times');
   $('tDate').value = ev.date;
   const typeMap = { jour: 'Jour', nuit: 'Nuit', repos: 'Repos', conge: 'Congé', formation: 'Jour', perso: 'Repos' };
@@ -1659,34 +1755,6 @@ window.agendaToPointage = (id) => {
     syncTripNightDate();
   }
   syncPointage();
-};
-
-window.exportAgendaIcs = () => {
-  const evs = items.filter((x) => x.kind === 'agenda');
-  if (!evs.length) { alert('Ajoute au moins un événement dans ton agenda avant d’exporter.'); return; }
-  const cleanIcs = (s) => String(s || '').replace(/[\r\n]+/g, ' ').replace(/[,;]/g, ' ');
-  const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//MonEspacePro//Agenda//FR'];
-  evs.forEach((ev) => {
-    const d = ev.date.replace(/-/g, '');
-    lines.push('BEGIN:VEVENT');
-    lines.push(`UID:${ev.id}@monespacepro`);
-    if (ev.start && ev.end) {
-      const s = ev.start.replace(':', '') + '00';
-      const e = ev.end.replace(':', '') + '00';
-      const endDate = ev.end < ev.start ? plusDays(ev.date, 1).replace(/-/g, '') : d;
-      lines.push(`DTSTART:${d}T${s}`);
-      lines.push(`DTEND:${endDate}T${e}`);
-    } else {
-      lines.push(`DTSTART;VALUE=DATE:${d}`);
-      lines.push(`DTEND;VALUE=DATE:${plusDays(ev.date, 1).replace(/-/g, '')}`);
-    }
-    lines.push(`SUMMARY:${cleanIcs(ev.title)}`);
-    if (ev.site) lines.push(`LOCATION:${cleanIcs(ev.site)}`);
-    if (ev.note) lines.push(`DESCRIPTION:${cleanIcs(ev.note)}`);
-    lines.push('END:VEVENT');
-  });
-  lines.push('END:VCALENDAR');
-  downloadBlob(`mon-agenda-${isoDate()}.ics`, new Blob([lines.join('\r\n')], { type: 'text/calendar;charset=utf-8' }));
 };
 
 /* =========================================
@@ -2005,6 +2073,7 @@ function renderTimes() {
           ${x.routeDirection19 ? `<small style="display:block;margin-bottom:8px;">${esc(x.routeDate201 || '')} · ${esc(x.routeFrom || '')} → ${esc(x.routeTo19 || '')} · ${esc(x.routeRole19 || '')}${x.routeMaterial19 ? ' · Matériel' : ''}${x.routeCrew19 ? ' · Collègues' : ''}</small>` : ''}
           <div class="actions">
             <button type="button" onclick="openDaily29('${esc(x.id)}')">${x.report29 ? 'Modifier le rapport' : '＋ Ajouter mon rapport'}</button>
+            ${x.report29 ? REPORT_OK_BADGE : ''}
           </div>
           <div id="edit27_${esc(x.id)}" class="hidden editor27">
             <label class="select31"><input type="checkbox" id="gd25_${esc(x.id)}" ${x.gd21 ? 'checked' : ''}>Grand déplacement</label>
@@ -2185,6 +2254,13 @@ function renderSalary() {
   ) + summaryFooter;
 }
 
+function getLatestPayslipForMonth(payMonth) {
+  const matches = items.filter((x) => x.kind === 'payslip' && x.month === payMonth);
+  if (!matches.length) return null;
+  matches.sort((a, b) => String(b.importedAt || b.createdAt || '').localeCompare(String(a.importedAt || a.createdAt || '')));
+  return matches[0];
+}
+
 $('payImport').addEventListener('submit', async (e) => {
   e.preventDefault();
   const f = $('payFile').files[0];
@@ -2197,9 +2273,11 @@ $('payImport').addEventListener('submit', async (e) => {
   if (statusEl) statusEl.textContent = 'Analyse automatique du bulletin PDF en cours...';
 
   let parsed = {};
+  let extractedLineCount = 0;
   try {
     if (window.pdfjsLib) {
       const lines = await extractPdfLines(f);
+      extractedLineCount = lines.length;
       if (lines.length) parsed = parseBulletinLinesValues(lines, payMonth);
     }
   } catch (err) {
@@ -2208,22 +2286,38 @@ $('payImport').addEventListener('submit', async (e) => {
 
   try {
     const finalNet = manualNetRaw !== ''
-      ? (Number(manualNetRaw) || 0)
+      ? parseDecimal(manualNetRaw, 0)
       : (parsed.net != null && Number.isFinite(parsed.net) ? parsed.net : 0);
 
-    const newId = await saveItem({
+    const payload = {
       kind: 'payslip',
       month: payMonth,
       net: finalNet,
       fileName: f.name,
       extractedCumul: parsed.cumHours ?? null,
-      extractedCutoff: parsed.cumCutoff || ''
-    });
-    await saveLocalPdf(newId, f);
+      extractedCutoff: parsed.cumCutoff || '',
+      importedAt: new Date().toISOString()
+    };
+
+    const existingSlip = getLatestPayslipForMonth(payMonth);
+    let targetId;
+    if (existingSlip && confirm(`Un bulletin existe déjà pour ${payMonth} (${existingSlip.fileName}).\n\nCliquer sur « OK » pour le remplacer, ou « Annuler » pour conserver les deux.`)) {
+      targetId = existingSlip.id;
+      await updateItem(targetId, payload);
+    } else {
+      targetId = await saveItem(payload);
+    }
+    await saveLocalPdf(targetId, f);
 
     const notes = [];
-    if (manualNetRaw === '' && parsed.net != null) {
-      notes.push(`Net payé détecté : ${money(parsed.net)}`);
+    if (manualNetRaw === '') {
+      if (parsed.net != null && Number.isFinite(parsed.net)) {
+        notes.push(`Net payé détecté : ${money(parsed.net)}`);
+      } else if (extractedLineCount === 0) {
+        notes.push('PDF scanné sans texte sélectionnable : net payé non détecté');
+      } else {
+        notes.push('Net payé non détecté automatiquement');
+      }
     }
 
     if (parsed.cumHours != null && parsed.cumCutoff) {
@@ -2268,7 +2362,11 @@ $('payImport').addEventListener('submit', async (e) => {
 });
 
 function renderPayslips() {
-  const list = items.filter((x) => x.kind === 'payslip').sort((a, b) => b.month.localeCompare(a.month));
+  const list = items.filter((x) => x.kind === 'payslip').sort((a, b) => {
+    const cmp = b.month.localeCompare(a.month);
+    if (cmp !== 0) return cmp;
+    return String(b.importedAt || '').localeCompare(String(a.importedAt || ''));
+  });
   $('payList').innerHTML = renderChronoFolders(
     'payslips',
     list,
@@ -2302,12 +2400,12 @@ async function extractPdfLines(file) {
     const content = await page.getTextContent();
     const rows = [];
     for (const item of content.items) {
-      const str = fixPdfEncoding(String(item.str || '')).replace(/\u00a0|\u202f/g, ' ').trim();
+      const str = fixPdfEncoding(String(item.str || '')).replace(/\u00a0|\u202f/g, ' ').replace(/\s+/g, ' ').trim();
       if (!str) continue;
       const x = item.transform ? item.transform[4] : 0;
       const y = item.transform ? item.transform[5] : 0;
       const w = Number(item.width) || 0;
-      let row = rows.find((r) => Math.abs(r.y - y) <= 3.5);
+      let row = rows.find((r) => Math.abs(r.y - y) <= 4.5);
       if (!row) {
         row = { y, items: [] };
         rows.push(row);
@@ -2335,14 +2433,28 @@ async function extractPdfLines(file) {
 }
 
 function parseBulletinLinesValues(lines, fallbackMonth = '') {
-  const numRe = /-?\d+(?:[ ]\d{3})*[.,]\d{2,4}\b/g;
+  const numRe = /-?(?:\d{1,3}(?: \d{3})+|\d+)[.,]\d{2,4}\b/g;
   const parseNum = (s) => Number(String(s).replace(/\s/g, '').replace(',', '.'));
+
+  const stripDatesAndPct = (str) => String(str || '')
+    .replace(/\b\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b/g, ' ')
+    .replace(/-?(?:\d{1,3}(?: \d{3})+|\d+)[.,]\d+\s*%/g, ' ');
+
   const numsInLine = (line) => {
     const vals = [];
     for (const cell of String(line || '').split('|')) {
-      for (const m of cell.matchAll(numRe)) {
+      for (const m of stripDatesAndPct(cell).matchAll(numRe)) {
         vals.push(parseNum(m[0]));
       }
+    }
+    return vals;
+  };
+
+  const extractMoneyNums = (str) => {
+    const vals = [];
+    for (const m of stripDatesAndPct(str).matchAll(/-?(?:\d{1,3}(?: \d{3})+|\d+)[.,]\d{2}(?!\d)/g)) {
+      const v = parseNum(m[0]);
+      if (Number.isFinite(v)) vals.push(v);
     }
     return vals;
   };
@@ -2352,6 +2464,57 @@ function parseBulletinLinesValues(lines, fallbackMonth = '') {
       if (!re.test(line)) continue;
       const vals = numsInLine(line);
       if (vals.length) return vals.at(-1);
+    }
+    return undefined;
+  }
+
+  function findNetPaid() {
+    const tiers = [
+      { re: /\bnet\s+paye\b/i, forbid: /\b(?:cumul|imposable|social)\b/i },
+      { re: /\bnet\s+a\s+payer\s+(?:au\s+salarie|en\s+euros?|\(en\s+euros?\))/i, forbid: /\b(?:avant\s+impot|cumul|imposable|social)\b/i },
+      { re: /\b(?:montant\s+net\s+paye|net\s+verse|total\s+net\s+paye|paye\s+par\s+virement|net\s+a\s+payer\s+par\s+virement)\b/i, forbid: /\b(?:avant\s+impot|cumul|imposable|social)\b/i },
+      { re: /\bnet\s+a\s+payer\b/i, forbid: /\b(?:avant\s+impot|cumul|imposable|social)\b/i }
+    ];
+
+    for (const { re, forbid } of tiers) {
+      for (let i = lines.length - 1; i >= 0; i--) {
+        const cells = String(lines[i] || '').split('|').map((c) => c.trim());
+        for (let c = cells.length - 1; c >= 0; c--) {
+          const cellNorm = normalizeText(cells[c]);
+          const m = cellNorm.match(re);
+          if (!m || forbid.test(cellNorm)) continue;
+
+          // 1. Montant dans la même cellule juste après le libellé
+          const afterLabel = cellNorm.slice((m.index ?? 0) + m[0].length);
+          const sameCellNums = extractMoneyNums(afterLabel).filter((n) => n > 0);
+          if (sameCellNums.length) return sameCellNums[0];
+
+          // 2. Montant dans les cellules à droite sur la même ligne
+          for (let k = c + 1; k < cells.length; k++) {
+            const rightNums = extractMoneyNums(cells[k]).filter((n) => n > 0);
+            if (rightNums.length) return rightNums[0];
+          }
+
+          // 3. Montant sur les 1 à 2 lignes en dessous (cas des tableaux récapitulatifs)
+          for (let offset = 1; offset <= 2 && i + offset < lines.length; offset++) {
+            const nextCells = String(lines[i + offset] || '').split('|').map((s) => s.trim());
+            const nextAllNums = nextCells.flatMap((s) => extractMoneyNums(s)).filter((n) => n > 0);
+            if (!nextAllNums.length) continue;
+
+            if (nextCells.length === cells.length) {
+              const aligned = extractMoneyNums(nextCells[c]).filter((n) => n > 0);
+              if (aligned.length) return aligned[0];
+            }
+            if (c === cells.length - 1) return nextAllNums.at(-1);
+            if (c === 0) return nextAllNums[0];
+            if (c < nextCells.length) {
+              const aligned = extractMoneyNums(nextCells[c]).filter((n) => n > 0);
+              if (aligned.length) return aligned[0];
+            }
+            return nextAllNums.at(-1);
+          }
+        }
+      }
     }
     return undefined;
   }
@@ -2441,7 +2604,7 @@ function parseBulletinLinesValues(lines, fallbackMonth = '') {
     base,
     rate,
     gross: findFirstValue(/^\s*Salaire\s+brut\b/i),
-    net: findFirstValue(/\bNet\s+pay[ée]\b/i),
+    net: findNetPaid(),
     cumHours,
     cumCutoff,
     night: nightRes.amount,
@@ -2454,7 +2617,7 @@ function parseBulletinLinesValues(lines, fallbackMonth = '') {
 }
 
 async function extractAutoFromPayslipMonth(payMonth) {
-  const slip = items.find((x) => x.kind === 'payslip' && x.month === payMonth);
+  const slip = getLatestPayslipForMonth(payMonth);
   if (!slip || !window.pdfjsLib) return null;
   const file = await getLocalPdf(slip.id).catch(() => null);
   if (!file) return null;
@@ -2472,7 +2635,6 @@ window.cmpLoad = async () => {
   const prevMonth = addMonths(payMonth, -1);
   const seq = ++cmpLoadSeq;
   const p = calcPay(payMonth);
-  const saved = items.find((x) => x.kind === 'compare16' && x.month === payMonth);
   const autoSlip = await extractAutoFromPayslipMonth(payMonth);
   if (seq !== cmpLoadSeq) return;
   const parsed = autoSlip?.parsed || {};
@@ -2480,21 +2642,8 @@ window.cmpLoad = async () => {
   const gdRateVal = Number(settings.gdRate) || 84;
   const mealRateVal = Number(settings.mealRate) || 17;
 
-  const pickVal = (parsedVal, savedVal) => {
-    if (parsedVal != null && Number.isFinite(parsedVal)) return parsedVal;
-    if (savedVal !== undefined && savedVal !== null && savedVal !== '') return Number(savedVal);
-    return '';
-  };
-
-  const pickQty = (parsedQty, savedVal, unitRate) => {
-    if (parsedQty != null && Number.isFinite(parsedQty)) return Math.round(parsedQty);
-    if (savedVal !== undefined && savedVal !== null && savedVal !== '') {
-      const n = Number(savedVal);
-      if (!Number.isFinite(n)) return '';
-      return unitRate > 0 ? Math.round(n / unitRate) : Math.round(n);
-    }
-    return '';
-  };
+  const pickVal = (val) => (val != null && Number.isFinite(val) ? val : '');
+  const pickQty = (qty) => (qty != null && Number.isFinite(qty) ? Math.round(qty) : '');
 
   if (autoSlip?.slip) {
     const parts = [];
@@ -2513,11 +2662,11 @@ window.cmpLoad = async () => {
   const fixedBase = Math.round(p.base * 100) / 100;
   const fVals = [fixedBase, p.night, 0, p.ind.days, p.ind.meals];
   const aVals = [
-    pickVal(parsed.base, saved?.actual?.[0]),
-    pickVal(parsed.night, saved?.actual?.[1]),
-    pickVal(parsed.route, saved?.actual?.[2]),
-    pickQty(parsed.gdQty, saved?.actual?.[3], gdRateVal),
-    pickQty(parsed.mealQty, saved?.actual?.[4], mealRateVal)
+    pickVal(parsed.base),
+    pickVal(parsed.night),
+    pickVal(parsed.route),
+    pickQty(parsed.gdQty),
+    pickQty(parsed.mealQty)
   ];
 
   $('cmpRows').innerHTML = cmpLabels.map((l, i) => {
@@ -3018,7 +3167,7 @@ window.deleteSharedDocEntry = async (docId) => {
   if (!confirm(`Supprimer "${doc.ref || doc.title}" de la bible technique pour toute l'équipe ?`)) return;
   try {
     await deleteSharedDoc(doc);
-    closeDocViewer();
+    if (currentDocId === docId) closeDocViewer();
     sharedDocs = await getSharedDocs();
     renderAll();
   } catch (err) {
@@ -3030,6 +3179,7 @@ window.deleteSharedDocEntry = async (docId) => {
 window.openSharedDocAtPage = async (docId, pageNum = 1) => {
   const doc = sharedDocs.find((x) => x.id === docId);
   if (!doc) return;
+  currentDocId = docId;
   $('docViewerTitle').textContent = `${doc.ref || doc.title || doc.fileName} — Chargement...`;
   $('docViewerHint').textContent = '';
   $('docViewerContent').innerHTML = '<div class="empty">Chargement du PDF en cours...</div>';
@@ -3075,6 +3225,7 @@ window.openPdfAtPage = async (docId, pageNum = 1) => {
   const doc = items.find((x) => x.id === docId);
   const file = await getLocalPdf(docId);
   if (!file) { alert('Fichier PDF absent sur cet appareil. Ré-importe-le une fois pour activer l’ouverture directe.'); return; }
+  currentDocId = docId;
   if (currentPdfUrl) URL.revokeObjectURL(currentPdfUrl);
   currentPdfUrl = URL.createObjectURL(file);
   currentPdfPageUrl = file.type === 'application/pdf' ? `${currentPdfUrl}#page=${pageNum}&navpanes=0&view=FitH` : currentPdfUrl;
@@ -3096,6 +3247,7 @@ window.exportLocalFile = async (docId) => {
 };
 
 function closeDocViewer() {
+  currentDocId = null;
   if ($('docViewer')) $('docViewer').classList.add('hidden');
   if ($('docViewerContent')) $('docViewerContent').innerHTML = '';
   if (currentPdfUrl) { URL.revokeObjectURL(currentPdfUrl); currentPdfUrl = null; }
@@ -3388,10 +3540,22 @@ function allTaskNames() { return [...new Set([...baseTasks, ...(settings.customT
 function installations30(x) { const r = x.report29; return !r ? [] : Array.isArray(r.installations) ? r.installations : [r]; }
 
 window.loadReportAccess = () => {
+  const card = $('reportAccessCard');
+  const box = $('reportAccess');
+  const btn = $('toggleReportAccessBtn');
+  if (!card || !box) return;
+
+  if (isReportAccessOpen && box.innerHTML.trim() !== '') {
+    isReportAccessOpen = false;
+    card.classList.add('hidden');
+    if (btn) btn.textContent = 'Afficher les accès voies';
+    return;
+  }
+
   const a = $('reportStart').value, b = $('reportEnd').value;
   if (!a || !b || a > b) { alert('Sélectionne une période valide.'); return; }
   const t = items.filter((x) => x.kind === 'time' && !isUnpaidAbsence(x) && x.date >= a && x.date <= b).sort((x, y) => x.date.localeCompare(y.date));
-  $('reportAccess').innerHTML = t.length
+  box.innerHTML = t.length
     ? t.map((x) => `
         <div class="result">
           <b>${esc(x.date)} · ${esc(x.site || 'Chantier')}</b>
@@ -3402,6 +3566,10 @@ window.loadReportAccess = () => {
           </div>
         </div>`).join('')
     : '<p class="muted">Aucun pointage sur cette période.</p>';
+
+  isReportAccessOpen = true;
+  card.classList.remove('hidden');
+  if (btn) btn.textContent = 'Masquer les accès voies';
 };
 
 window.saveTrackAccess = async (id) => {
@@ -3418,12 +3586,17 @@ function listDaily29() {
   $('dailyList29').innerHTML = t.length
     ? t.map((x) => `
         <div class="dailyLine29">
-          <span><b style="text-transform:capitalize;">${esc(dateFR(x.date))}</b><br><small class="muted">${esc(x.site || 'Chantier')} · ${esc(x.type)} · ${x.report29 ? 'Rapport enregistré' : 'À compléter'}</small></span>
+          <span><b style="text-transform:capitalize;">${esc(dateFR(x.date))}</b><br><small class="muted">${esc(x.site || 'Chantier')} · ${esc(x.type)} · ${x.report29 ? REPORT_OK_BADGE : 'À compléter'}</small></span>
           <button type="button" onclick="openDaily29('${esc(x.id)}')">${x.report29 ? 'Modifier' : 'Ajouter'}</button>
         </div>`).join('')
     : '<p class="muted">Aucun pointage travaillé sur cette période.</p>';
 }
-['reportStart', 'reportEnd'].forEach((id) => $(id).addEventListener('change', listDaily29));
+['reportStart', 'reportEnd'].forEach((id) => $(id).addEventListener('change', () => {
+  isReportAccessOpen = false;
+  if ($('reportAccessCard')) $('reportAccessCard').classList.add('hidden');
+  if ($('toggleReportAccessBtn')) $('toggleReportAccessBtn').textContent = 'Afficher les accès voies';
+  listDaily29();
+}));
 
 function collect30() {
   return [...$('dailyEditor29').querySelectorAll('.inst30')].map((el) => ({
@@ -3561,8 +3734,11 @@ window.preview31 = () => { const r = build31(); if (r) $('reportPreview').scroll
 window.print31 = () => {
   const r = build31(); if (!r) return;
   const w = window.open('', '_blank');
+  if (!w) { alert('Autorise les fenêtres pop-up pour imprimer.'); return; }
   w.document.write(`<html lang="fr"><head><meta charset="utf-8"><title>Rapport de chantier</title></head><body style="font-family:Arial,sans-serif;padding:30px;white-space:pre-wrap;">${esc(r.body)}</body></html>`);
-  w.document.close(); w.print();
+  w.document.close();
+  w.focus();
+  w.print();
 };
 window.mail31 = () => {
   const r = preview31(); if (!r) return;
@@ -3637,6 +3813,7 @@ window.removeEntry = async (id) => {
   await deleteLocalPdf(id).catch(() => {});
   if (activeClaimId === id) activeClaimId = null;
   if (currentPayId === id) closePayViewer();
+  if (currentDocId === id) closeDocViewer();
   items = await getAllItems();
   renderAll();
 };
@@ -3675,13 +3852,11 @@ $('exportBtn').addEventListener('click', () => {
 });
 
 $('importFile').addEventListener('change', async (e) => {
-  const f = e.target.files[0]; if (!f) return;
+  const f = e.target.files[0];
+  if (!f) return;
   try {
     const data = JSON.parse(await f.text());
-    for (const x of data.items || []) {
-      if (x.id) await updateItem(x.id, x);
-      else await saveItem(x);
-    }
+    await importItemsBatch(data.items || []);
     if (data.settings) {
       settings = { ...DEFAULT_SETTINGS, ...data.settings };
       await saveSettingsToStorage(settings);
@@ -3694,7 +3869,11 @@ $('importFile').addEventListener('change', async (e) => {
     items = await getAllItems();
     renderAll();
     alert('Import terminé.');
-  } catch { alert('Fichier JSON invalide.'); }
+  } catch {
+    alert('Fichier JSON invalide.');
+  } finally {
+    e.target.value = '';
+  }
 });
 
 /* =========================================

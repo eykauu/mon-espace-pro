@@ -75,9 +75,17 @@ function invitesRef() {
 
 function generateInviteCode() {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = new Uint8Array(6);
+  if (window.crypto?.getRandomValues) {
+    window.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
   let part = '';
-  for (let i = 0; i < 6; i++) {
-    part += chars.charAt(Math.floor(Math.random() * chars.length));
+  for (let i = 0; i < bytes.length; i++) {
+    part += chars.charAt(bytes[i] % chars.length);
   }
   return `MEP-${part}`;
 }
@@ -156,6 +164,24 @@ async function updateItem(id, partial) {
 
 async function deleteItem(id) {
   await userItemsRef().doc(String(id)).delete();
+}
+
+async function importItemsBatch(entries) {
+  const list = Array.isArray(entries) ? entries : [];
+  for (let i = 0; i < list.length; i += 400) {
+    const batch = firestore.batch();
+    for (const raw of list.slice(i, i + 400)) {
+      const data = { ...raw };
+      const id = data.id;
+      delete data.id;
+      if (id) {
+        batch.set(userItemsRef().doc(String(id)), data, { merge: true });
+      } else {
+        batch.set(userItemsRef().doc(), data);
+      }
+    }
+    await batch.commit();
+  }
 }
 
 async function loadSettings() {
@@ -246,6 +272,31 @@ function base64ToPdfFile(base64, fileName = 'document.pdf') {
   return new File([bytes], fileName, { type: 'application/pdf' });
 }
 
+async function uploadPdfChunks(docRef, chunks) {
+  for (let i = 0; i < chunks.length; i += 4) {
+    await Promise.all(
+      chunks.slice(i, i + 4).map((data, offset) => {
+        const idx = i + offset;
+        return docRef.collection('chunks').doc(String(idx).padStart(4, '0')).set({
+          index: idx,
+          data
+        });
+      })
+    );
+  }
+}
+
+async function deleteDocWithChunks(docRef) {
+  const chunksSnap = await docRef.collection('chunks').get();
+  const refs = chunksSnap.docs.map((d) => d.ref);
+  refs.push(docRef);
+  for (let i = 0; i < refs.length; i += 450) {
+    const batch = firestore.batch();
+    refs.slice(i, i + 450).forEach((r) => batch.delete(r));
+    await batch.commit();
+  }
+}
+
 /* =========================================
    ESPACE COMMUN : PLANNINGS (FIRESTORE CHUNKS)
    ========================================= */
@@ -277,14 +328,9 @@ async function publishSharedPlanning({ weekStart, weekLabel, fileName, pages, fi
     createdAt: new Date().toISOString()
   };
 
-  const docRef = await sharedPlanningsRef().add(payload);
-
-  for (let i = 0; i < chunks.length; i++) {
-    await docRef.collection('chunks').doc(String(i).padStart(4, '0')).set({
-      index: i,
-      data: chunks[i]
-    });
-  }
+  const docRef = sharedPlanningsRef().doc();
+  await uploadPdfChunks(docRef, chunks);
+  await docRef.set(payload);
 
   await saveLocalPdf(`shared_${docRef.id}`, file).catch(() => {});
   return { id: docRef.id, ...payload };
@@ -310,12 +356,7 @@ async function getSharedPlanningFile(planId, fileName = 'planning.pdf') {
 }
 
 async function deleteSharedPlanning(plan) {
-  const docRef = sharedPlanningsRef().doc(String(plan.id));
-  const chunksSnap = await docRef.collection('chunks').get();
-  for (const chunkDoc of chunksSnap.docs) {
-    await chunkDoc.ref.delete();
-  }
-  await docRef.delete();
+  await deleteDocWithChunks(sharedPlanningsRef().doc(String(plan.id)));
   await deleteLocalPdf(`shared_${plan.id}`).catch(() => {});
 }
 
@@ -332,7 +373,7 @@ async function getSharedDocs() {
 }
 
 async function publishSharedDoc({ type, ref, title, keys, text, pages, file }) {
-  let chunks = [];
+  const chunks = [];
   if (file) {
     const base64 = await fileToBase64(file);
     for (let i = 0; i < base64.length; i += PDF_CHUNK_SIZE) {
@@ -356,14 +397,11 @@ async function publishSharedDoc({ type, ref, title, keys, text, pages, file }) {
     createdAt: new Date().toISOString()
   };
 
-  const docRef = await sharedDocsRef().add(payload);
-
-  for (let i = 0; i < chunks.length; i++) {
-    await docRef.collection('chunks').doc(String(i).padStart(4, '0')).set({
-      index: i,
-      data: chunks[i]
-    });
+  const docRef = sharedDocsRef().doc();
+  if (chunks.length) {
+    await uploadPdfChunks(docRef, chunks);
   }
+  await docRef.set(payload);
 
   if (file) {
     await saveLocalPdf(`shared_doc_${docRef.id}`, file).catch(() => {});
@@ -391,12 +429,7 @@ async function getSharedDocFile(docId, fileName = 'document.pdf') {
 }
 
 async function deleteSharedDoc(doc) {
-  const docRef = sharedDocsRef().doc(String(doc.id));
-  const chunksSnap = await docRef.collection('chunks').get();
-  for (const chunkDoc of chunksSnap.docs) {
-    await chunkDoc.ref.delete();
-  }
-  await docRef.delete();
+  await deleteDocWithChunks(sharedDocsRef().doc(String(doc.id)));
   await deleteLocalPdf(`shared_doc_${doc.id}`).catch(() => {});
 }
 
@@ -405,18 +438,32 @@ async function deleteSharedDoc(doc) {
    ========================================= */
 const PDF_DB_NAME = 'monEspaceProPdfs_v1';
 const PDF_STORE = 'pdfs';
+let localPdfDbPromise = null;
 
 function openLocalPdfDB() {
-  return new Promise((resolve, reject) => {
+  if (localPdfDbPromise) return localPdfDbPromise;
+  localPdfDbPromise = new Promise((resolve, reject) => {
     const req = indexedDB.open(PDF_DB_NAME, 1);
     req.onupgradeneeded = () => {
       if (!req.result.objectStoreNames.contains(PDF_STORE)) {
         req.result.createObjectStore(PDF_STORE, { keyPath: 'id' });
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onclose = () => { localPdfDbPromise = null; };
+      db.onversionchange = () => {
+        db.close();
+        localPdfDbPromise = null;
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      localPdfDbPromise = null;
+      reject(req.error);
+    };
   });
+  return localPdfDbPromise;
 }
 
 async function saveLocalPdf(docId, file) {
