@@ -194,14 +194,12 @@
           </div>
 
           <!-- BLOC UNIFIÉ : PLANNING & AGENDA -->
-          <div id="planningBackdrop" class="planning-backdrop hidden"></div>
-          <div id="homePlanningCard" class="card planning-hub">
+          <div id="homePlanningCard" class="card">
             <div class="panel-head">
               <div>
                 <div class="hero-kicker">ESPACE COMMUN & CALENDRIER</div>
                 <h2 style="margin-top:4px;">Planning & Agenda</h2>
               </div>
-              <button type="button" id="closeExpandPlanningBtn" class="hidden" onclick="toggleExpandPlanning(false)">⤡ Réduire</button>
             </div>
 
             <div class="pay-tabs cols-2" role="tablist" aria-label="Rubriques planning et agenda">
@@ -256,14 +254,18 @@
 
             <!-- Onglet 2 : Agenda personnalisé -->
             <div id="panel-plan-agenda" class="hidden">
-              <div class="panel-head" style="margin-bottom:12px;">
-                <h3 id="calLabel" style="margin:0;font-size:19px;text-transform:capitalize;">—</h3>
-                <div class="actions">
-                  <button type="button" id="calPrev" aria-label="Période précédente">‹</button>
-                  <button type="button" id="calToday">Aujourd'hui</button>
-                  <button type="button" id="calWeekToggle" onclick="toggleCalWeekView()">Semaine en cours</button>
-                  <button type="button" id="calNext" aria-label="Période suivante">›</button>
-                  <button type="button" class="primary" onclick="exportAgendaIcs()">Exporter (.ics)</button>
+              <div class="cal-toolbar">
+                <h3 id="calLabel" class="cal-title">—</h3>
+                <div class="cal-controls">
+                  <div class="cal-segmented" role="group" aria-label="Mode d'affichage de l'agenda">
+                    <button type="button" id="calModeMonth" class="active" onclick="setCalViewMode(false)">Mois</button>
+                    <button type="button" id="calModeWeek" onclick="setCalViewMode(true)">Semaine</button>
+                  </div>
+                  <div class="cal-nav-pill" role="group" aria-label="Navigation calendrier">
+                    <button type="button" id="calPrev" aria-label="Période précédente">‹</button>
+                    <button type="button" id="calToday">Aujourd'hui</button>
+                    <button type="button" id="calNext" aria-label="Période suivante">›</button>
+                  </div>
                 </div>
               </div>
 
@@ -862,7 +864,7 @@
                 </div>
                 <div class="field"><label>Nombre de jours</label><input type="number" id="leaveDays" min="0" step="0.5" required></div>
               </div>
-              <div class="field mt-12"><label>Précisions / motif (si Autre)</label><textarea id="leaveNote" placeholder="Facultatif"></textarea></div>
+              <div class="field mt-12"><label>Précisions / motif (si Autre — 100 caractères max.)</label><textarea id="leaveNote" maxlength="100" placeholder="Facultatif"></textarea></div>
 
               <div class="mt-16">
                 <h3 style="margin-bottom:6px;">Signature du salarié</h3>
@@ -902,10 +904,10 @@
             <div class="row">
               <div class="field"><label>Du</label><input type="date" id="reportStart"></div>
               <div class="field"><label>Au</label><input type="date" id="reportEnd"></div>
-              <button type="button" onclick="loadReportAccess()">Afficher les accès voies</button>
+              <button type="button" id="toggleReportAccessBtn" onclick="loadReportAccess()">Afficher les accès voies</button>
             </div>
 
-            <div class="result mt-16">
+            <div id="reportAccessCard" class="result mt-16 hidden">
               <h3>Accès aux voies par intervention</h3>
               <div id="reportAccess"></div>
               <small class="muted">Horaires techniques uniquement, sans incidence sur la paie.</small>
