@@ -21,6 +21,7 @@ const DEFAULT_SETTINGS = {
   mealRate: 17,
   annualTarget: 1607,
   annualPeriods: {},
+  cibtpAllowances: {},
   customTasks30: []
 };
 
@@ -166,6 +167,17 @@ async function deleteItem(id) {
   await userItemsRef().doc(String(id)).delete();
 }
 
+async function deleteItemsBatch(ids) {
+  const list = Array.isArray(ids) ? ids.filter(Boolean) : [];
+  for (let i = 0; i < list.length; i += 400) {
+    const batch = firestore.batch();
+    for (const id of list.slice(i, i + 400)) {
+      batch.delete(userItemsRef().doc(String(id)));
+    }
+    await batch.commit();
+  }
+}
+
 async function importItemsBatch(entries) {
   const list = Array.isArray(entries) ? entries : [];
   for (let i = 0; i < list.length; i += 400) {
@@ -211,7 +223,6 @@ async function saveAnnualCumulIfNewer(currentSettings, { base, date, source = 'p
   const periods = { ...(currentSettings.annualPeriods || {}) };
   const existing = periods[periodYear];
 
-  // Verrouillage chronologique : un bulletin plus ancien n'écrase jamais un cumul plus récent
   if (existing && existing.date && existing.date > date) {
     return {
       updated: false,
@@ -248,7 +259,7 @@ async function saveAnnualCumulIfNewer(currentSettings, { base, date, source = 'p
 /* =========================================
    OUTILS PDF / BASE64 (FIRESTORE CHUNKS)
    ========================================= */
-const PDF_CHUNK_SIZE = 500000; // ~500 Ko par morceau (limite Firestore : 1 Mo)
+const PDF_CHUNK_SIZE = 500000;
 
 function fileToBase64(file) {
   return new Promise((resolve, reject) => {

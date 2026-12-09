@@ -12,6 +12,7 @@
   <!-- Lecteur PDF automatique (PDF.js) -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" defer></script>
   <script src="js/db.js" defer></script>
+  <script src="js/cities-fr.js" defer></script>
   <script src="js/app.js" defer></script>
 </head>
 <body>
@@ -188,7 +189,7 @@
               <div>
                 <b>Chantier de la semaine</b>
                 <div class="stat-value" id="dashSite">—</div>
-                <small id="dashSiteNote">Selon les pointages</small>
+                <small id="dashSiteNote">Selon le planning</small>
               </div>
             </div>
           </div>
@@ -329,27 +330,21 @@
           <div class="card">
             <div class="hero-kicker">MA RÉMUNÉRATION</div>
             <h2 style="margin:6px 0 4px;">Mes salaires mensuels</h2>
-            <p class="muted" style="margin:0;">Salaire, heures travaillées, majorations de nuit et absences comptés sur le même mois (M). Déplacements (GD & repas) payés le mois suivant (M+1).</p>
+            <p class="muted" style="margin:0;">Salaire, heures travaillées, majorations de nuit, absences et congés payés comptés sur le même mois (M). Déplacements (GD & repas) payés le mois suivant (M+1).</p>
             <div class="salary24grid">
               <div class="result" style="margin:0;">
                 <div class="hero-kicker">PAIE DU MOIS EN COURS</div>
                 <h3 id="payTitle24" style="margin:6px 0 2px;">—</h3>
                 <div id="dashNights" class="stat-value peach">—</div>
-                <small>Net estimé (salaire M + déplacements M-1)</small>
-                <p id="lastTrack" class="muted" style="margin:6px 0 10px;font-size:13px;"></p>
                 <div id="payDetail24"></div>
               </div>
               <div class="result" style="margin:0;">
                 <div class="hero-kicker">MOIS SUIVANT (EN CONSTRUCTION)</div>
                 <h3 id="nextTitle24" style="margin:6px 0 2px;">—</h3>
                 <div id="dashNext21" class="stat-value">—</div>
-                <small>Net estimé (salaire M+1 + déplacements M)</small>
-                <p id="dashNextNote21" class="muted" style="margin:6px 0 10px;font-size:13px;"></p>
                 <div id="nextDetail24"></div>
               </div>
             </div>
-            <p class="muted" style="font-size:13px;margin:10px 0 14px;">Estimation à 75 % du brut. Absences non rémunérées déduites du brut mensuel. Route exclue. CIBTP séparé.</p>
-            <button type="button" data-go="salary">Voir ou modifier mes indemnités mensuelles</button>
           </div>
 
           <div class="card annual-box">
@@ -419,11 +414,10 @@
 
           <div class="card">
             <h3>Nouveau pointage</h3>
-            <p class="muted" style="margin-top:0;">Enregistre tes heures travaillées, heures de nuit, absences (mois M) et tes indemnités de déplacement (versées en M+1).</p>
             <form id="timeForm">
               <div class="shift-picks">
-                <button type="button" data-shift="Jour">☀ Service de jour <small>Matin + après-midi</small></button>
-                <button type="button" data-shift="Nuit" class="selected">☾ Service de nuit <small>Horaires libres</small></button>
+                <button type="button" data-shift="Jour">☀ Service de jour</button>
+                <button type="button" data-shift="Nuit" class="selected">☾ Service de nuit</button>
               </div>
 
               <div class="row">
@@ -435,8 +429,8 @@
                     <option>Jour</option>
                     <option>Samedi</option>
                     <option>Dimanche / férié</option>
-                    <option>Congé</option>
-                    <option>Repos</option>
+                    <option>Congé payé</option>
+                    <option>Congé sans solde</option>
                     <option>Absence non rémunérée</option>
                   </select>
                 </div>
@@ -451,6 +445,7 @@
               <div id="dayHours" class="hidden mt-16">
                 <div class="actions" style="margin-bottom:10px;">
                   <button type="button" onclick="fillClassicDay()">☀ Journée classique (08:00–12:00 / 13:00–17:00)</button>
+                  <button type="button" onclick="fillFridayShift()">☀ Vendredi (08:00–11:00)</button>
                 </div>
                 <div class="row">
                   <div class="field"><label>Matin · début</label><input type="time" id="amStart"></div>
@@ -460,20 +455,15 @@
                 </div>
               </div>
 
-              <div id="absenceHours" class="hidden result mt-16">
-                <div class="row">
-                  <div class="field" style="max-width:240px;">
-                    <label>Heures d'absence non rémunérée (déduites du brut du mois M)</label>
-                    <input type="number" id="absHours" min="0.25" max="24" step="0.25" value="7">
-                  </div>
-                  <div class="field">
-                    <small class="muted" id="absDeductionPreview" style="margin-bottom:10px;"></small>
-                  </div>
+              <div id="absenceHours" class="row hidden mt-16">
+                <div class="field" style="max-width:220px;">
+                  <label for="absHours">Heures à déduire</label>
+                  <input type="number" id="absHours" min="0" max="24" step="0.25" value="7">
                 </div>
               </div>
 
               <div class="row mt-16">
-                <div class="field">
+                <div class="field" id="tripModeField">
                   <label>Déplacement professionnel</label>
                   <select id="tripMode201">
                     <option value="none">Aucun déplacement</option>
@@ -486,7 +476,6 @@
                   <label>Dont heures supp. (h)</label>
                   <input type="number" id="tOvertime" min="0" max="24" step="0.25" value="0">
                 </div>
-                <div class="field"><label>Observation rapide</label><input id="tNote" placeholder="Facultatif"></div>
               </div>
 
               <div id="tripFields201" class="hidden result mt-12">
@@ -518,8 +507,8 @@
                         <option>Autre</option>
                       </select>
                     </div>
-                    <div class="field" style="max-width:130px;"><label>Réelle · h</label><input id="routeActualH19" type="number" min="0" max="24" placeholder="—"></div>
-                    <div class="field" style="max-width:130px;"><label>Réelle · min</label><input id="routeActualM19" type="number" min="0" max="59" placeholder="0"></div>
+                    <div class="field" style="max-width:130px;"><label>Réelle · h</label><input type="number" id="routeActualH19" min="0" max="24" placeholder="—"></div>
+                    <div class="field" style="max-width:130px;"><label>Réelle · min</label><input type="number" id="routeActualM19" min="0" max="59" placeholder="0"></div>
                   </div>
                   <div class="row mt-12">
                     <div class="field"><label>Rôle</label><select id="routeRole19"><option>Conducteur</option><option>Passager</option><option>Autre</option></select></div>
@@ -534,13 +523,12 @@
                 </details>
               </div>
 
-              <div class="result mt-16">
+              <div id="indemnitiesCard" class="result mt-16">
                 <h3 style="margin-bottom:8px;">Indemnités de déplacement</h3>
                 <div class="pick28">
                   <label class="select31"><input type="checkbox" id="gd21"><span><strong id="gdAmount28">84,00 €</strong><small>Grand déplacement</small></span></label>
                   <label class="select31"><input type="checkbox" id="meal21"><span><strong id="mealAmount28">17,00 €</strong><small>Indemnité repas</small></span></label>
                 </div>
-                <p id="ind21" class="muted mt-8" style="margin-bottom:0;font-size:13.5px;"></p>
               </div>
 
               <div class="result live-card mt-16">
@@ -557,7 +545,6 @@
 
           <div class="card">
             <h3>Historique</h3>
-            <p class="muted" style="margin-top:0;">Gains par date de début de poste : base indicative + nuit (mois M) + indemnités (M+1), net estimé à 75 %. Les frais ne sont comptés qu'une fois par date.</p>
             <div id="timeRows" class="history27"></div>
           </div>
         </section>
@@ -597,20 +584,6 @@
             </div>
 
             <div class="card">
-              <h3>Indemnités de déplacement</h3>
-              <p class="muted" style="margin-top:0;">Récapitulatif mensuel rétroactif : remplace les indemnités des pointages du même mois, sans les additionner (paiement automatique en M+1).</p>
-              <form id="gdForm">
-                <div class="row">
-                  <div class="field"><label>Mois travaillé</label><input type="month" id="gdMonth" required></div>
-                  <div class="field"><label>Jours de grand déplacement</label><input type="number" id="gdDays" min="0" value="12" required></div>
-                  <div class="field"><label>Repas retour vendredi (nombre)</label><input type="number" id="gdMeals" min="0" value="3"></div>
-                  <button type="submit" class="primary">Enregistrer le total mensuel</button>
-                </div>
-              </form>
-              <div id="gdRows" class="mt-12"></div>
-            </div>
-
-            <div class="card">
               <h3>Mon prochain salaire — suivi prévisionnel</h3>
               <div class="field" style="max-width:240px;">
                 <label>Mois de la paie (bulletin)</label>
@@ -618,7 +591,7 @@
               </div>
               <div class="grid-5">
                 <div class="result" style="margin:0;"><small>Heures travaillées (M)</small><div class="metric" id="salaryHours">0 h</div></div>
-                <div class="result" style="margin:0;"><small>Base brute M (après absences)</small><div class="metric" id="salaryBase">0 €</div></div>
+                <div class="result" style="margin:0;"><small>Base brute M (après retenues)</small><div class="metric" id="salaryBase">0 €</div></div>
                 <div class="result" style="margin:0;"><small>Majoration nuit (M)</small><div class="metric" id="salaryNight">0 €</div></div>
                 <div class="result" style="margin:0;"><small>Trajets · potentiel (M-1)</small><div class="metric" id="salaryRoute">0 €</div></div>
                 <div class="result" style="margin:0;">
@@ -688,27 +661,53 @@
 
           <div id="panel-cibtp" class="hidden">
             <div class="card">
-              <div class="hero-kicker">CONGÉS · CIBTP</div>
-              <h2 style="margin:6px 0 12px;">Mes droits et vacances</h2>
+              <div class="panel-head">
+                <div>
+                  <div class="hero-kicker">EXERCICE CIBTP · 1ER MAI — 30 AVRIL</div>
+                  <h2 style="margin:4px 0 0;">Mes congés payés</h2>
+                </div>
+                <div class="actions">
+                  <button type="button" id="cpYearPrev" aria-label="Exercice précédent">‹</button>
+                  <button type="button" id="cpYearNow"><span id="cpPeriodLabel"></span></button>
+                  <button type="button" id="cpYearNext" aria-label="Exercice suivant">›</button>
+                </div>
+              </div>
+
               <div id="cpSummary"></div>
+
+              <details class="mt-12">
+                <summary>Ajuster mes droits de l'exercice (30 jours par défaut au 1er mai)</summary>
+                <form id="cpAllowanceForm" class="mt-8">
+                  <div class="row">
+                    <div class="field" style="max-width:220px;"><label>Droits acquis (jours ouvrables)</label><input id="cpAllowanceInput" type="number" min="0" max="90" step="0.5" value="30" required></div>
+                    <button type="submit" class="primary">Enregistrer</button>
+                  </div>
+                </form>
+              </details>
+
               <form id="cpForm" class="mt-16">
                 <div class="row">
-                  <div class="field"><label>Début</label><input type="date" id="cpStart" required></div>
-                  <div class="field"><label>Fin incluse</label><input type="date" id="cpEnd" required></div>
-                  <div class="field"><label>Jours décomptés</label><input type="number" id="cpDays" min="1" max="365" required></div>
-                  <div class="field"><label>Statut</label><select id="cpStatus"><option>Prévu</option><option>Demandé</option><option>Validé</option><option>Indemnisé</option></select></div>
-                  <button type="submit" class="primary">Ajouter</button>
+                  <div class="field"><label>Du</label><input type="date" id="cpStart" required></div>
+                  <div class="field"><label>Au (inclus)</label><input type="date" id="cpEnd" required></div>
+                  <div class="field" style="max-width:170px;"><label>Jours ouvrables CIBTP</label><input type="number" id="cpDays" min="1" max="365" required></div>
+                  <button type="submit" class="primary">＋ Poser & générer les pointages</button>
                 </div>
+                <p id="cpFormPreview" class="muted mt-8" style="margin-bottom:0;font-size:13.5px;"></p>
               </form>
+
               <div id="cpList" class="mt-16"></div>
             </div>
 
             <div class="card">
-              <h3>Simulateur CIBTP</h3>
+              <div class="panel-head" style="margin-bottom:10px;">
+                <h3 style="margin:0;">Simulateur CIBTP</h3>
+                <button type="button" id="cpSimRemainingBtn" onclick="simRemainingCibtp()">Simuler mes jours restants</button>
+              </div>
               <div class="row">
-                <div class="field"><label>Jours</label><input id="cpSim" type="number" min="0" max="365" value="5"></div>
-                <div class="field"><label>Brut journalier estimé (€)</label><input id="cpRate" type="number" min="0" step="0.01" value="110"></div>
-                <div class="field"><label>Net / brut (%)</label><input id="cpRatio" type="number" min="0" max="100" step="0.1" value="78"></div>
+                <div class="field"><label>Jours ouvrables</label><input id="cpSim" type="number" min="0" max="365" value="5"></div>
+                <div class="field"><label>Brut journalier CIBTP (€)</label><input id="cpRate" type="number" min="0" step="0.01" value="109.45"></div>
+                <div class="field"><label>Net social / brut (%)</label><input id="cpRatio" type="number" min="0" max="100" step="0.01" value="77.02"></div>
+                <div class="field"><label>Prélèvement à la source (%)</label><input id="cpPas" type="number" min="0" max="100" step="0.01" value="2"></div>
               </div>
               <div id="cpEstimate" class="result mt-12"></div>
             </div>

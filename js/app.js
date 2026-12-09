@@ -16,12 +16,14 @@ let isRegistering = false;
 let isPlanViewerCollapsed = false;
 let isReportAccessOpen = false;
 let currentPlanId = null;
+let editingTimeId = null;
 let planZoomPct = 100;
 let currentPayId = null;
 let currentDocId = null;
 let planLoadSeq = 0;
 let weekOffset = 0;
 let annualOffset = 0;
+let cibtpYearOffset = 0;
 let calOffset = 0;
 let calWeekMode = false;
 let calWeekOffset = 0;
@@ -34,9 +36,13 @@ let leaveMailText = '';
 let draft30 = [];
 let activeClaimId = null;
 let cmpLoadSeq = 0;
+let weekSiteSeq = 0;
+const planSiteCache = new Map();
 const openArchiveFolders = new Set();
 
 const REPORT_OK_BADGE = '<span class="report-ok" title="Rapport journalier enregistré"><svg class="report-ok-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.5 2.3 2.3 4.7-5.1"/></svg>Rapport enregistré</span>';
+const NON_WORKED_TYPES = ['Congé', 'Congé payé', 'Congé sans solde', 'Absence non rémunérée'];
+const DEDUCTIBLE_TYPES = ['Absence non rémunérée', 'Congé sans solde', 'Congé payé', 'Congé'];
 
 const $ = (id) => document.getElementById(id);
 const isAdmin = () => userProfile?.role === 'admin';
@@ -206,10 +212,7 @@ async function copyText(text) {
 }
 
 /* =========================================
-   EMPILEMENT EN DOSSIERS :
-   - Mois en cours & dates futures : affichés directement
-   - Mois terminés de l'année en cours : dossier mois (sauf mode année seule)
-   - Années terminées : dossier année (avec sous-dossiers mois si multi-entrées, ou direct si année seule)
+   EMPILEMENT EN DOSSIERS
    ========================================= */
 window.toggleArchiveFolder = (key) => {
   if (openArchiveFolders.has(key)) openArchiveFolders.delete(key);
@@ -219,7 +222,6 @@ window.toggleArchiveFolder = (key) => {
   const scopeRenderers = {
     plans: renderPlanPdfs,
     times: renderTimes,
-    gd_months: renderSalary,
     payslips: renderPayslips,
     claims_saved: claimRender,
     claims_history: claimRender,
@@ -359,10 +361,13 @@ function clearSessionState() {
   invites = [];
   userProfile = { uid: '', email: '', role: 'user' };
   settings = { ...DEFAULT_SETTINGS };
+  isRegistering = false;
+  editingTimeId = null;
   activeClaimId = null;
   leaveMailText = '';
   draft30 = [];
   isReportAccessOpen = false;
+  planSiteCache.clear();
   openArchiveFolders.clear();
   if ($('reportAccessCard')) $('reportAccessCard').classList.add('hidden');
   if ($('toggleReportAccessBtn')) $('toggleReportAccessBtn').textContent = 'Afficher les accès voies';
@@ -717,22 +722,39 @@ function renderAll(skipCmp = false) {
 }
 
 /* =========================================
-   CALCULS PAIE :
-   - Heures, majoration de nuit, absences et base = MOIS M
-   - Indemnités de déplacement (GD & Repas) = REPORT M+1 (acquises en M-1)
+   CALCULS PAIE & RÈGLES CONGÉS CIBTP
    ========================================= */
-function isUnpaidAbsence(x) {
-  return x?.type === 'Absence non rémunérée' || Number(x?.absenceHours) > 0;
+function isPaidLeaveEntry(x) {
+  return x?.type === 'Congé payé' || x?.type === 'Congé';
+}
+
+function isUnpaidLeaveEntry(x) {
+  return x?.type === 'Congé sans solde';
+}
+
+function isUnpaidAbsenceOnly(x) {
+  return x?.type === 'Absence non rémunérée';
+}
+
+function isDeductibleAbsence(x) {
+  return DEDUCTIBLE_TYPES.includes(x?.type) || Number(x?.absenceHours) > 0;
+}
+
+function canHaveIndemnities(x) {
+  return Boolean(x) && !isPaidLeaveEntry(x) && !isUnpaidLeaveEntry(x);
 }
 
 function getAbsenceHours(x) {
-  if (!isUnpaidAbsence(x)) return 0;
-  const h = Number(x.absenceHours);
-  return Number.isFinite(h) && h > 0 ? h : 7;
+  if (!isDeductibleAbsence(x)) return 0;
+  if (x.absenceHours !== undefined && x.absenceHours !== null && x.absenceHours !== '') {
+    const h = Number(x.absenceHours);
+    return Number.isFinite(h) && h >= 0 ? h : 0;
+  }
+  return 7;
 }
 
 function nightHours15(x) {
-  if (['Congé', 'Repos', 'Absence non rémunérée'].includes(x.type)) return 0;
+  if (NON_WORKED_TYPES.includes(x.type)) return 0;
   const spans = ['Jour', 'Samedi', 'Dimanche / férié'].includes(x.type) && x.amStart
     ? [[x.amStart, x.amEnd], [x.pmStart, x.pmEnd]]
     : [[x.start, x.end]];
@@ -755,14 +777,18 @@ function calcMonthHours(ym) {
   let overtimeHours = 0;
   let nightHours = 0;
   let absenceHours = 0;
+  let unpaidHours = 0;
+  let paidLeaveHours = 0;
   const workedDates = new Set();
 
   for (const x of rows) {
-    if (isUnpaidAbsence(x)) {
-      absenceHours += getAbsenceHours(x);
+    if (isDeductibleAbsence(x)) {
+      const dh = getAbsenceHours(x);
+      absenceHours += dh;
+      if (isPaidLeaveEntry(x)) paidLeaveHours += dh;
+      else unpaidHours += dh;
       continue;
     }
-    if (['Congé', 'Repos'].includes(x.type)) continue;
     const h = Number(x.hours) || 0;
     const ot = Math.min(h, Math.max(0, Number(x.overtimeHours) || 0));
     workedHours += h;
@@ -780,35 +806,25 @@ function calcMonthHours(ym) {
     overtimeHours,
     nightHours,
     absenceHours,
+    unpaidHours,
+    paidLeaveHours,
     workedHours,
     paidHours
   };
 }
 
-// Déplacements : règle M+1 en dur (les déplacements d'un mois M sont payés sur le bulletin M+1)
 function calcIndemnities(payMonth) {
   const prev = addMonths(payMonth, -1);
-  const manual = items.find((x) => x.kind === 'gd21month' && x.month === prev);
-  const legacy = items.filter((x) => x.kind === 'gd' && x.payMonth === payMonth);
-  const t = items.filter((x) => x.kind === 'time' && monthOf(x.date) === prev && !isUnpaidAbsence(x));
+  const t = items.filter((x) => x.kind === 'time' && monthOf(x.date) === prev && canHaveIndemnities(x));
 
-  let days = 0, meals = 0, source = 'pointages';
-  if (manual) {
-    days = Number(manual.days) || 0;
-    meals = Number(manual.meals) || 0;
-    source = 'total mensuel';
-  } else if (legacy.length) {
-    days = legacy.reduce((n, x) => n + Number(x.days || 0), 0);
-    meals = legacy.reduce((n, x) => n + Number(x.meals || 0), 0);
-    source = 'ancien récapitulatif';
-  } else {
-    const byDate = new Map();
-    for (const x of t) {
-      const a = byDate.get(x.date) || [false, false];
-      byDate.set(x.date, [a[0] || x.gd21 === true, a[1] || x.meal21 === true]);
-    }
-    for (const a of byDate.values()) { days += Number(a[0]); meals += Number(a[1]); }
+  let days = 0, meals = 0;
+  const byDate = new Map();
+  for (const x of t) {
+    const a = byDate.get(x.date) || [false, false];
+    byDate.set(x.date, [a[0] || x.gd21 === true, a[1] || x.meal21 === true]);
   }
+  for (const a of byDate.values()) { days += Number(a[0]); meals += Number(a[1]); }
+
   const gdRateVal = Number(settings.gdRate) || 0;
   const mealRateVal = Number(settings.mealRate) || 0;
   return {
@@ -816,14 +832,12 @@ function calcIndemnities(payMonth) {
     payMonth,
     days,
     meals,
-    source,
     gd: days * gdRateVal,
     meal: meals * mealRateVal,
     total: days * gdRateVal + meals * mealRateVal
   };
 }
 
-// Paie du mois M : base M − absences M + majoration nuit M + déplacements acquis en M-1
 function calcPay(payMonth) {
   const prev = addMonths(payMonth, -1);
   const tPrev = items.filter((x) => x.kind === 'time' && monthOf(x.date) === prev);
@@ -833,6 +847,8 @@ function calcPay(payMonth) {
 
   const baseFull = 151.67 * rate;
   const absenceDeduction = curHours.absenceHours * rate;
+  const unpaidDeduction = curHours.unpaidHours * rate;
+  const paidLeaveDeduction = curHours.paidLeaveHours * rate;
   const base = Math.max(0, baseFull - absenceDeduction);
   const night = curHours.nightHours * rate * ((Number(settings.nightRate) || 0) / 100);
   const routeH = tPrev.reduce((n, x) => n + (Number(x.routeHours) || 0), 0);
@@ -845,7 +861,11 @@ function calcPay(payMonth) {
     prevHours,
     baseFull,
     absenceHours: curHours.absenceHours,
+    unpaidHours: curHours.unpaidHours,
+    paidLeaveHours: curHours.paidLeaveHours,
     absenceDeduction,
+    unpaidDeduction,
+    paidLeaveDeduction,
     base,
     night,
     routeH,
@@ -861,7 +881,7 @@ function dailyNetMap(rows) {
   const rate = Number(settings.rate) || 0;
   const nr = (Number(settings.nightRate) || 0) / 100;
   for (const x of rows) {
-    if (isUnpaidAbsence(x) || !(Number(x.hours) > 0)) continue;
+    if (isDeductibleAbsence(x) || !(Number(x.hours) > 0)) continue;
     const d = map.get(x.date) || { hours: 0, night: 0, gd: false, meal: false };
     d.hours += Number(x.hours);
     d.night += nightHours15(x);
@@ -878,7 +898,7 @@ function dailyNetMap(rows) {
 }
 
 /* =========================================
-   ACCUEIL : SALAIRES, ACTIVITÉ HEBDO & COMPTEUR ANNUEL
+   ACCUEIL : SALAIRES, ACTIVITÉ HEBDO & CHANTIER DU PLANNING
    ========================================= */
 function renderDashSalary() {
   const now = new Date();
@@ -887,15 +907,17 @@ function renderDashSalary() {
   $('heroDate').textContent = `Suivi personnel • ${capitalizeFirst(mLabel)}`;
   $('timesMonthTag').textContent = capitalizeFirst(mLabel);
 
-  [[ym, 'dashNights', 'lastTrack', 'payTitle24', 'payDetail24'],
-   [addMonths(ym, 1), 'dashNext21', 'dashNextNote21', 'nextTitle24', 'nextDetail24']].forEach(([month, id, note, title, detail]) => {
+  [[ym, 'dashNights', 'payTitle24', 'payDetail24'],
+   [addMonths(ym, 1), 'dashNext21', 'nextTitle24', 'nextDetail24']].forEach(([month, id, title, detail]) => {
     const p = calcPay(month);
+    let absLabel = 'Retenue absences & congés payés';
+    if (p.paidLeaveHours > 0 && p.unpaidHours === 0) absLabel = 'Retenue congés payés (indemnisés CIBTP)';
+    else if (p.unpaidHours > 0 && p.paidLeaveHours === 0) absLabel = 'Retenue absences / sans solde';
     const absRow = p.absenceHours > 0
-      ? `<div class="salary24line" style="color:var(--danger-txt);"><span>Retenue absences non rémunérées (${hoursLabel(p.absenceHours)})</span><b>− ${money(p.absenceDeduction * 0.75)}</b></div>`
+      ? `<div class="salary24line" style="color:var(--danger-txt);"><span>${absLabel} (${hoursLabel(p.absenceHours)})</span><b>− ${money(p.absenceDeduction * 0.75)}</b></div>`
       : '';
     $(title).textContent = `Paie de ${monthLabelFR(month)}`;
     $(id).textContent = money(p.gross * 0.75 + p.gdTotal);
-    $(note).textContent = `Heures & nuit de ${monthLabelFR(month)} · Déplacements de ${monthLabelFR(p.prev)} (${p.ind.source})`;
     $(detail).innerHTML = `
       <div class="salary24line"><span>Salaire de base net estimé (${money(p.baseFull)} brut)</span><b>${money(p.baseFull * 0.75)}</b></div>
       ${absRow}
@@ -923,8 +945,9 @@ function renderAnnual() {
     x.date >= start &&
     x.date <= end &&
     (!known || x.date > a.date) &&
-    !['Congé', 'Repos', 'Maladie', 'Absence non rémunérée'].includes(x.type) &&
-    !isUnpaidAbsence(x)
+    !NON_WORKED_TYPES.includes(x.type) &&
+    x.type !== 'Maladie' &&
+    !isDeductibleAbsence(x)
   );
   const h = (known ? Number(a.base) : 0) + t.reduce((n, x) => n + (Number(x.hours) || 0), 0);
   const pct = (h / goal) * 100;
@@ -945,7 +968,7 @@ function renderAnnual() {
   $('annualDate').value = a.date ?? '';
 
   const weeks = {};
-  items.filter((x) => x.kind === 'time' && !isUnpaidAbsence(x)).forEach((x) => {
+  items.filter((x) => x.kind === 'time' && !isDeductibleAbsence(x)).forEach((x) => {
     const d = new Date(`${x.date}T12:00:00Z`);
     d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
     const k = d.toISOString().slice(0, 10);
@@ -982,23 +1005,83 @@ $('annualForm').addEventListener('submit', async (e) => {
   }
 });
 
+function getUserNameTokensFromEmail() {
+  const email = String(userProfile?.email || currentUser?.email || '').trim();
+  const local = email.split('@')[0] || '';
+  return normalizeText(local)
+    .replace(/\d+/g, ' ')
+    .split(/[._-]+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2);
+}
+
+function formatPlanningDaysShort(raw) {
+  const n = normalizeText(raw);
+  if (!n) return 'Lun–Ven';
+  if (n.includes('lundi') && n.includes('vendredi')) return 'Lun–Ven';
+  if (n.includes('lundi') && n.includes('mardi')) return 'Lun–Mar';
+  if (n.includes('mercredi') && n.includes('vendredi')) return 'Mer–Ven';
+  if (n.includes('mercredi') && n.includes('jeudi')) return 'Mer–Jeu';
+  return capitalizeFirst(String(raw || '').replace(/\s*-\s*/g, '–').replace(/\s+/g, ' ').trim());
+}
+
+async function resolveUserSiteFromPlanning(plan) {
+  const tokens = getUserNameTokensFromEmail();
+  if (!plan || !tokens.length || typeof parseUserSitesFromPlanningFile !== 'function') return null;
+
+  const cacheKey = `${plan.id}:${tokens.join('_')}:v3`;
+  if (planSiteCache.has(cacheKey)) return planSiteCache.get(cacheKey);
+
+  try {
+    const file = await getSharedPlanningFile(plan.id, plan.fileName || 'planning.pdf');
+    if (!file) {
+      planSiteCache.set(cacheKey, null);
+      return null;
+    }
+
+    const rawMatches = await parseUserSitesFromPlanningFile(file, tokens);
+    if (!rawMatches || !rawMatches.length) {
+      planSiteCache.set(cacheKey, null);
+      return null;
+    }
+
+    const seen = new Set();
+    const cleaned = [];
+    for (const m of rawMatches) {
+      const daysShort = formatPlanningDaysShort(m.daysLabel);
+      const sig = `${m.label}|${daysShort}|${m.shift}`;
+      if (seen.has(sig)) continue;
+      seen.add(sig);
+      cleaned.push({ ...m, daysShort });
+    }
+
+    planSiteCache.set(cacheKey, cleaned);
+    return cleaned;
+  } catch (err) {
+    console.warn('Extraction chantier depuis le planning impossible :', err);
+    return null;
+  }
+}
+
 function renderWeek() {
   const base = new Date();
   base.setHours(12, 0, 0, 0);
   base.setDate(base.getDate() - ((base.getDay() + 6) % 7) + weekOffset * 7);
   const days = Array.from({ length: 7 }, (_, i) => { const d = new Date(base); d.setDate(d.getDate() + i); return d; });
+  const weekStartIso = isoDate(days[0]);
+  const weekEndIso = isoDate(days[6]);
 
   const rangeLabel = `${days[0].toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })} – ${days[6].toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' })}`;
   $('activityWeek').textContent = rangeLabel;
   $('activityStatus').textContent = weekOffset === 0 ? 'Semaine actuelle' : 'Cliquer pour revenir à aujourd’hui';
 
-  const t = items.filter((x) => x.kind === 'time' && x.date >= isoDate(days[0]) && x.date <= isoDate(days[6]));
-  const worked = t.filter((x) => !isUnpaidAbsence(x));
+  const t = items.filter((x) => x.kind === 'time' && x.date >= weekStartIso && x.date <= weekEndIso);
+  const worked = t.filter((x) => !isDeductibleAbsence(x));
   const totalH = worked.reduce((a, x) => a + (Number(x.hours) || 0), 0);
   const count = new Set(worked.filter((x) => Number(x.hours) > 0).map((x) => x.date)).size;
   const nights = new Set(worked.filter((x) => x.type === 'Nuit').map((x) => x.date)).size;
   const dayShifts = new Set(worked.filter((x) => x.type === 'Jour').map((x) => x.date)).size;
-  const sites = [...new Set(worked.map((x) => x.site).filter(Boolean))];
+  const fallbackSites = [...new Set(worked.map((x) => x.site).filter(Boolean))];
 
   const dMap = dailyNetMap(worked);
   const vals = [...dMap.values()];
@@ -1011,8 +1094,55 @@ function renderWeek() {
   $('dashDayCount').textContent = `${dayShifts} de jour · ${nights} de nuit`;
   $('weekFees25').textContent = vals.length ? `${gdCount} GD · ${mealCount} repas · ${money(vals.reduce((n, x) => n + x.fees, 0))}` : '';
   $('weekGain26').textContent = vals.length ? `Valeur nette estimée : ${money(vals.reduce((n, x) => n + x.net, 0))}` : '';
-  $('dashSite').textContent = sites.length === 1 ? sites[0] : sites.length ? `${sites.length} chantiers` : '—';
-  $('dashSiteNote').textContent = sites.join(' · ') || 'Aucun chantier renseigné';
+
+  const applyFallbackSites = (notePrefix = '') => {
+    $('dashSite').textContent = fallbackSites.length === 1 ? fallbackSites[0] : fallbackSites.length ? fallbackSites.join(' · ') : '—';
+    $('dashSiteNote').textContent = fallbackSites.join(' · ') || notePrefix || 'Aucun planning publié pour cette semaine';
+  };
+
+  const matchingPlans = sharedPlannings
+    .filter((p) => p.weekStart === weekStartIso)
+    .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  const plan = matchingPlans[0];
+
+  if (!plan) {
+    applyFallbackSites();
+    return;
+  }
+
+  const seq = ++weekSiteSeq;
+  const wLabel = plan.weekLabel || getISOWeek(weekStartIso);
+  $('dashSite').textContent = '…';
+  $('dashSiteNote').textContent = `Lecture du ${wLabel}...`;
+
+  resolveUserSiteFromPlanning(plan).then((matches) => {
+    if (seq !== weekSiteSeq) return;
+    if (!matches || !matches.length) {
+      applyFallbackSites(`${wLabel} (nom non trouvé sur le planning)`);
+      return;
+    }
+
+    const uniqueLabels = [...new Set(matches.map((m) => m.label))];
+    if (uniqueLabels.length === 1) {
+      const m = matches[0];
+      $('dashSite').textContent = m.label;
+      const meta = [
+        m.daysShort || 'Lun–Ven',
+        m.city && m.code3 ? `Chantier ${m.code3}` : '',
+        m.shift,
+        wLabel
+      ].filter(Boolean);
+      $('dashSiteNote').textContent = meta.join(' · ');
+    } else if (uniqueLabels.length === 2) {
+      $('dashSite').textContent = uniqueLabels.join(' · ');
+      $('dashSiteNote').textContent = matches
+        .map((m) => `${m.daysShort || 'Lun–Ven'} : ${m.label}${m.shift ? ' (' + m.shift + ')' : ''}`)
+        .join(' · ');
+    } else {
+      $('dashSite').textContent = `${uniqueLabels.length} chantiers`;
+      $('dashSiteNote').textContent = uniqueLabels.join(' · ');
+    }
+  });
 }
 
 $('activityPrev').addEventListener('click', () => { weekOffset--; renderWeek(); });
@@ -1087,7 +1217,6 @@ function cropCanvasWhiteSpace(sourceCanvas, pad = 16) {
 
   if (top === -1 || bottom < top) return sourceCanvas;
 
-  // Supprime les pieds de page isolés (ex. numéro de page, date) séparés par un grand vide blanc
   const minGap = Math.max(36, Math.round(height * 0.055));
   const maxFooterHeight = Math.round(height * 0.06);
   let trimmed = true;
@@ -1227,12 +1356,14 @@ $('planForm').addEventListener('submit', async (e) => {
     });
 
     sharedPlannings = await getSharedPlannings();
+    planSiteCache.clear();
     e.target.reset();
     $('planWeek').value = plusDays(mondayOf(isoDate()), 7);
     updatePlanWeekNum();
     $('planStatus').textContent = `✓ ${weekLabel} publiée pour toute l'équipe.`;
     if ($('planImportCard')) $('planImportCard').open = false;
     renderPlanPdfs();
+    renderWeek();
     await openPlanPdf(created.id, { scroll: true });
   } catch (err) {
     console.error(err);
@@ -1246,7 +1377,9 @@ $('refreshPlansBtn').addEventListener('click', async () => {
   $('refreshPlansBtn').disabled = true;
   try {
     sharedPlannings = await getSharedPlannings();
+    planSiteCache.clear();
     renderPlanPdfs();
+    renderWeek();
     const latest = getLatestUploadedPlanning();
     if (latest && latest.id !== currentPlanId) {
       await openPlanPdf(latest.id, { scroll: false });
@@ -1404,7 +1537,9 @@ window.deleteSharedPlan = async (id) => {
   try {
     await deleteSharedPlanning(plan);
     sharedPlannings = await getSharedPlannings();
+    planSiteCache.clear();
     renderPlanPdfs();
+    renderWeek();
     const latest = getLatestUploadedPlanning();
     if (latest) {
       await openPlanPdf(latest.id, { scroll: false });
@@ -1444,11 +1579,10 @@ function renderPlanPdfs() {
   );
 }
 
-/* Agenda personnalisé & Calendrier mensuel / hebdomadaire jours travaillés + déplacements */
+/* Agenda personnalisé & Calendrier mensuel / hebdomadaire */
 const AGENDA_CAT_LABELS = {
   jour: 'Chantier Jour',
   nuit: 'Chantier Nuit',
-  repos: 'Repos',
   conge: 'Congé / RTT',
   formation: 'Formation',
   perso: 'Personnel'
@@ -1489,6 +1623,47 @@ window.setCalViewMode = (isWeek) => {
   renderCalendar();
 };
 
+function buildCalendarDayBadges(dayTimes, dayEvents, gdRateVal, mealRateVal) {
+  const badges = [];
+  if (dayTimes.length) {
+    const hasPaidLeave = dayTimes.some((x) => isPaidLeaveEntry(x));
+    const hasUnpaidLeave = dayTimes.some((x) => isUnpaidLeaveEntry(x));
+    const hasUnpaidAbs = dayTimes.some((x) => isUnpaidAbsenceOnly(x));
+    const workedH = dayTimes.filter((x) => !isDeductibleAbsence(x)).reduce((n, x) => n + (Number(x.hours) || 0), 0);
+    const hasNight = dayTimes.some((x) => x.type === 'Nuit' && !isDeductibleAbsence(x));
+    const hasGD = dayTimes.some((x) => x.gd21 === true && canHaveIndemnities(x));
+    const hasMeal = dayTimes.some((x) => x.meal21 === true && canHaveIndemnities(x));
+
+    if (hasPaidLeave) {
+      const ch = dayTimes.filter((x) => isPaidLeaveEntry(x)).reduce((n, x) => n + getAbsenceHours(x), 0);
+      badges.push(`<span class="cal-badge cat-conge">${ch > 0 ? `Congé payé · ${hoursLabel(ch)}` : 'Congé payé (sam.)'}</span>`);
+    } else if (hasUnpaidLeave) {
+      const uh = dayTimes.filter((x) => isUnpaidLeaveEntry(x)).reduce((n, x) => n + getAbsenceHours(x), 0);
+      badges.push(`<span class="cal-badge" style="background:var(--danger-bg);color:var(--danger-txt);">Sans solde ${hoursLabel(uh)}</span>`);
+    } else if (hasUnpaidAbs) {
+      const ah = dayTimes.filter((x) => isUnpaidAbsenceOnly(x)).reduce((n, x) => n + getAbsenceHours(x), 0);
+      badges.push(`<span class="cal-badge" style="background:var(--danger-bg);color:var(--danger-txt);">Abs. ${hoursLabel(ah)}</span>`);
+    } else if (workedH > 0) {
+      const cls = hasNight ? 'cat-nuit' : 'cat-jour';
+      badges.push(`<span class="cal-badge ${cls}">${hasNight ? '☾' : '☀'} ${hoursLabel(workedH)}</span>`);
+    }
+
+    if (hasGD && hasMeal) {
+      badges.push(`<span class="cal-badge" style="background:rgba(240,190,149,0.24);color:var(--peach);">GD + Repas</span>`);
+    } else if (hasGD) {
+      badges.push(`<span class="cal-badge" style="background:rgba(240,190,149,0.24);color:var(--peach);">GD · ${gdRateVal}€</span>`);
+    } else if (hasMeal) {
+      badges.push(`<span class="cal-badge" style="background:rgba(110,200,145,0.20);color:#9be8b8;">Repas · ${mealRateVal}€</span>`);
+    }
+  }
+
+  dayEvents.forEach((ev) => {
+    badges.push(`<span class="cal-badge cat-${esc(ev.cat || 'perso')}">${esc(ev.title)}</span>`);
+  });
+
+  return badges;
+}
+
 function renderCalendar() {
   const now = new Date();
   const todayStr = isoDate();
@@ -1525,41 +1700,7 @@ function renderCalendar() {
       const d = new Date(`${key}T12:00:00`);
       const dayEvents = events.filter((e) => e.date === key);
       const dayTimes = timesByDate.get(key) || [];
-
-      const badges = [];
-      if (dayTimes.length) {
-        const hasAbs = dayTimes.some((x) => isUnpaidAbsence(x));
-        const workedH = dayTimes.filter((x) => !isUnpaidAbsence(x)).reduce((n, x) => n + (Number(x.hours) || 0), 0);
-        const hasNight = dayTimes.some((x) => x.type === 'Nuit' && !isUnpaidAbsence(x));
-        const hasConge = dayTimes.some((x) => x.type === 'Congé');
-        const hasRepos = dayTimes.some((x) => x.type === 'Repos');
-        const hasGD = dayTimes.some((x) => x.gd21 === true && !isUnpaidAbsence(x));
-        const hasMeal = dayTimes.some((x) => x.meal21 === true && !isUnpaidAbsence(x));
-
-        if (hasAbs) {
-          const ah = dayTimes.reduce((n, x) => n + getAbsenceHours(x), 0);
-          badges.push(`<span class="cal-badge" style="background:var(--danger-bg);color:var(--danger-txt);">Abs. ${hoursLabel(ah)}</span>`);
-        } else if (workedH > 0) {
-          const cls = hasNight ? 'cat-nuit' : 'cat-jour';
-          badges.push(`<span class="cal-badge ${cls}">${hasNight ? '☾' : '☀'} ${hoursLabel(workedH)}</span>`);
-        } else if (hasConge) {
-          badges.push('<span class="cal-badge cat-conge">Congé</span>');
-        } else if (hasRepos) {
-          badges.push('<span class="cal-badge cat-repos">Repos</span>');
-        }
-
-        if (hasGD && hasMeal) {
-          badges.push(`<span class="cal-badge" style="background:rgba(240,190,149,0.24);color:var(--peach);">GD + Repas</span>`);
-        } else if (hasGD) {
-          badges.push(`<span class="cal-badge" style="background:rgba(240,190,149,0.24);color:var(--peach);">GD · ${gdRateVal}€</span>`);
-        } else if (hasMeal) {
-          badges.push(`<span class="cal-badge" style="background:rgba(110,200,145,0.20);color:#9be8b8;">Repas · ${mealRateVal}€</span>`);
-        }
-      }
-
-      dayEvents.forEach((ev) => {
-        badges.push(`<span class="cal-badge cat-${esc(ev.cat || 'perso')}">${esc(ev.title)}</span>`);
-      });
+      const badges = buildCalendarDayBadges(dayTimes, dayEvents, gdRateVal, mealRateVal);
 
       cells.push(`
         <button type="button" class="cal-cell ${key === todayStr ? 'today' : ''} ${key === selectedCalDate ? 'selected' : ''}" onclick="selectCalDay('${key}')">
@@ -1589,41 +1730,7 @@ function renderCalendar() {
       const isMonday = i % 7 === 0;
       const wkMatch = isMonday ? getISOWeek(key).match(/\d+/) : null;
       const wkBadge = wkMatch ? `<span class="cal-wk" title="${esc(getISOWeek(key))}">S${wkMatch[0]}</span>` : '';
-
-      const badges = [];
-      if (dayTimes.length) {
-        const hasAbs = dayTimes.some((x) => isUnpaidAbsence(x));
-        const workedH = dayTimes.filter((x) => !isUnpaidAbsence(x)).reduce((n, x) => n + (Number(x.hours) || 0), 0);
-        const hasNight = dayTimes.some((x) => x.type === 'Nuit' && !isUnpaidAbsence(x));
-        const hasConge = dayTimes.some((x) => x.type === 'Congé');
-        const hasRepos = dayTimes.some((x) => x.type === 'Repos');
-        const hasGD = dayTimes.some((x) => x.gd21 === true && !isUnpaidAbsence(x));
-        const hasMeal = dayTimes.some((x) => x.meal21 === true && !isUnpaidAbsence(x));
-
-        if (hasAbs) {
-          const ah = dayTimes.reduce((n, x) => n + getAbsenceHours(x), 0);
-          badges.push(`<span class="cal-badge" style="background:var(--danger-bg);color:var(--danger-txt);">Abs. ${hoursLabel(ah)}</span>`);
-        } else if (workedH > 0) {
-          const cls = hasNight ? 'cat-nuit' : 'cat-jour';
-          badges.push(`<span class="cal-badge ${cls}">${hasNight ? '☾' : '☀'} ${hoursLabel(workedH)}</span>`);
-        } else if (hasConge) {
-          badges.push('<span class="cal-badge cat-conge">Congé</span>');
-        } else if (hasRepos) {
-          badges.push('<span class="cal-badge cat-repos">Repos</span>');
-        }
-
-        if (hasGD && hasMeal) {
-          badges.push(`<span class="cal-badge" style="background:rgba(240,190,149,0.24);color:var(--peach);">GD + Repas</span>`);
-        } else if (hasGD) {
-          badges.push(`<span class="cal-badge" style="background:rgba(240,190,149,0.24);color:var(--peach);">GD · ${gdRateVal}€</span>`);
-        } else if (hasMeal) {
-          badges.push(`<span class="cal-badge" style="background:rgba(110,200,145,0.20);color:#9be8b8;">Repas · ${mealRateVal}€</span>`);
-        }
-      }
-
-      dayEvents.forEach((ev) => {
-        badges.push(`<span class="cal-badge cat-${esc(ev.cat || 'perso')}">${esc(ev.title)}</span>`);
-      });
+      const badges = buildCalendarDayBadges(dayTimes, dayEvents, gdRateVal, mealRateVal);
 
       cells.push(`
         <button type="button" class="cal-cell ${other ? 'other-month' : ''} ${key === todayStr ? 'today' : ''} ${key === selectedCalDate ? 'selected' : ''}" onclick="selectCalDay('${key}')">
@@ -1645,8 +1752,8 @@ function renderCalendar() {
     $('calMonthSummary').innerHTML = `
       <b>Bilan ${esc(monthLabelFR(summaryYm))}</b>
       <p class="muted" style="margin:6px 0 0;font-size:13.5px;">
-        Heures (bulletin ${esc(summaryYm)}) : <b style="color:var(--txt);">${mh.workedDays} j</b> (${hoursLabel(mh.workedHours)} · nuit : ${hoursLabel(mh.nightHours)}${mh.overtimeHours > 0 ? ' · H. supp. : ' + hoursLabel(mh.overtimeHours) : ''}${mh.absenceHours > 0 ? ' · absences : ' + hoursLabel(mh.absenceHours) : ''}) ·
-        Déplacements (bulletin ${esc(payMonth)}) : <b style="color:var(--peach);">${ind.days} GD (${money(ind.gd)}) + ${ind.meals} repas (${money(ind.meal)}) = ${money(ind.total)}</b> <small>(${esc(ind.source)})</small>
+        Heures (bulletin ${esc(summaryYm)}) : <b style="color:var(--txt);">${mh.workedDays} j</b> (${hoursLabel(mh.workedHours)} · nuit : ${hoursLabel(mh.nightHours)}${mh.overtimeHours > 0 ? ' · H. supp. : ' + hoursLabel(mh.overtimeHours) : ''}${mh.absenceHours > 0 ? ' · retenues : ' + hoursLabel(mh.absenceHours) : ''}) ·
+        Déplacements (bulletin ${esc(payMonth)}) : <b style="color:var(--peach);">${ind.days} GD (${money(ind.gd)}) + ${ind.meals} repas (${money(ind.meal)}) = ${money(ind.total)}</b>
       </p>
     `;
   }
@@ -1744,10 +1851,13 @@ window.agendaToPointage = (id) => {
   if (!ev) return;
   goToPage('times');
   $('tDate').value = ev.date;
-  const typeMap = { jour: 'Jour', nuit: 'Nuit', repos: 'Repos', conge: 'Congé', formation: 'Jour', perso: 'Repos' };
+  const typeMap = { jour: 'Jour', nuit: 'Nuit', conge: 'Congé payé', formation: 'Jour', perso: 'Jour' };
   $('tType').value = typeMap[ev.cat] || 'Jour';
   $('tSite').value = ev.site || ev.title;
-  $('tNote').value = ev.note || '';
+  if ($('absHours')) {
+    const isSat = new Date(`${ev.date}T12:00:00`).getDay() === 6;
+    $('absHours').value = typeMap[ev.cat] === 'Congé payé' && isSat ? 0 : 7;
+  }
   routeDefaults19();
   if (ev.cat === 'nuit' && ev.start && ev.end) {
     $('tStart').value = ev.start;
@@ -1758,25 +1868,32 @@ window.agendaToPointage = (id) => {
 };
 
 /* =========================================
-   POINTAGES, ABSENCES, HEURES SUPP., GAINS EN DIRECT & HISTORIQUE
+   POINTAGES, ABSENCES, CONGÉS SANS SOLDE, CONGÉS PAYÉS & HISTORIQUE
    ========================================= */
 function pointageData() {
   const type = $('tType').value;
-  const absence = type === 'Absence non rémunérée';
+  const paidLeave = type === 'Congé payé';
+  const unpaidLeave = type === 'Congé sans solde';
+  const unpaidAbsence = type === 'Absence non rémunérée';
+  const absence = unpaidAbsence || unpaidLeave || paidLeave;
   const day = ['Jour', 'Samedi', 'Dimanche / férié'].includes(type);
-  const off = ['Congé', 'Repos', 'Absence non rémunérée'].includes(type);
+  const off = NON_WORKED_TYPES.includes(type);
+  const allowFees = !off || unpaidAbsence;
   const amStart = $('amStart').value, amEnd = $('amEnd').value, pmStart = $('pmStart').value, pmEnd = $('pmEnd').value;
   const start = day ? amStart : $('tStart').value;
   const end = day ? pmEnd : $('tEnd').value;
-  const absenceHours = absence ? Math.max(0, parseDecimal($('absHours')?.value, 0)) : 0;
-  const valid = absence
-    ? absenceHours > 0
-    : (off || (day ? Boolean(amStart && amEnd && pmStart && pmEnd && amStart <= amEnd && amEnd <= pmStart && pmStart <= pmEnd) : Boolean(start && end)));
+  const rawAbs = parseDecimal($('absHours')?.value, NaN);
+  const absenceHours = absence ? (Number.isFinite(rawAbs) && rawAbs >= 0 ? rawAbs : 0) : 0;
+  const valid = paidLeave
+    ? (Number.isFinite(rawAbs) && rawAbs >= 0 && rawAbs <= 24)
+    : absence
+      ? (Number.isFinite(rawAbs) && rawAbs > 0 && rawAbs <= 24)
+      : (off || (day ? Boolean(amStart && amEnd && pmStart && pmEnd && amStart <= amEnd && amEnd <= pmStart && pmStart <= pmEnd) : Boolean(start && end)));
   const hours = off ? 0 : (day ? calcDuration(amStart, amEnd) + calcDuration(pmStart, pmEnd) : calcDuration(start, end));
   const rawOvertime = off ? 0 : Math.max(0, parseDecimal($('tOvertime')?.value, 0));
   const overtimeHours = Math.min(hours, rawOvertime);
   const routeHours = off || $('tripMode201').value === 'none' ? 0 : (Number($('routeH').value) || 0) + (Number($('routeM').value) || 0) / 60;
-  return { type, absence, absenceHours, day, off, valid, hours, overtimeHours, start, end, amStart, amEnd, pmStart, pmEnd, routeHours };
+  return { type, paidLeave, unpaidLeave, unpaidAbsence, absence, allowFees, day, off, valid, hours, overtimeHours, start, end, amStart, amEnd, pmStart, pmEnd, routeHours };
 }
 
 function syncTripNightDate() {
@@ -1814,7 +1931,7 @@ function tripMode201() {
 function routeDefaults19() {
   const d = new Date(`${$('tDate').value}T12:00:00`).getDay();
   const t = $('tType').value;
-  const off = ['Congé', 'Repos', 'Absence non rémunérée'].includes(t);
+  const off = NON_WORKED_TYPES.includes(t);
   $('gd21').checked = !off && d >= 1 && d <= 5 && (t === 'Nuit' || d < 5);
   $('meal21').checked = !off && t === 'Jour' && d === 5;
   $('tripMode201').value = off ? 'none' : d === 1 ? 'out' : d === 5 ? 'back' : 'none';
@@ -1857,30 +1974,51 @@ function live22() {
     const dedBrut = x.absenceHours * rate;
     const dedNet = dedBrut * 0.75;
     const afterCur = Math.max(0, pCur.gross - dedBrut) * 0.75 + pCur.gdTotal;
-    el.innerHTML = `
-      <div class="grid-2" style="margin:8px 0;">
-        <div><small>Retenue nette estimée</small><div class="metric" style="color:var(--danger-txt);">− ${money(dedNet)}</div></div>
-        <div><small>Retenue brute</small><div class="metric" style="color:var(--danger-txt);">− ${money(dedBrut)}</div></div>
-      </div>
-      <p class="muted" style="margin:6px 0 0;font-size:13.5px;">
-        ${esc(shortMonth(curMonth))} : <b style="color:var(--danger-txt);">${money(afterCur)}</b> (− ${money(dedNet)})
-      </p>
-    `;
+
+    if (x.allowFees) {
+      const gd = $('gd21').checked;
+      const meal = $('meal21').checked;
+      const fees = (gd ? Number(settings.gdRate) : 0) + (meal ? Number(settings.mealRate) : 0);
+      const same = items.filter((a) => a.kind === 'time' && a.date === date && canHaveIndemnities(a));
+      const hasGD = same.some((a) => a.gd21), hasMeal = same.some((a) => a.meal21);
+      const deltaFeesNext = (gd && !hasGD ? Number(settings.gdRate) : 0) + (meal && !hasMeal ? Number(settings.mealRate) : 0);
+      const afterNext = nextBaseNet + deltaFeesNext;
+      const nextDelta = deltaFeesNext > 0 ? ` <span style="color:var(--peach);">(+${money(deltaFeesNext)})</span>` : '';
+      el.innerHTML = `
+        <div class="grid-2" style="margin:8px 0;">
+          <div><small>Retenue nette estimée</small><div class="metric" style="color:var(--danger-txt);">− ${money(dedNet)}</div></div>
+          <div><small>Frais déplacement (M+1)</small><div class="metric peach">${fees > 0 ? '+ ' : ''}${money(fees)}</div></div>
+        </div>
+        <p class="muted" style="margin:6px 0 0;font-size:13.5px;">
+          ${esc(shortMonth(curMonth))} : <b style="color:var(--danger-txt);">${money(afterCur)}</b> (− ${money(dedNet)}) ·
+          ${esc(shortMonth(nextMonth))} : <b style="color:var(--txt);">${money(afterNext)}</b>${nextDelta}
+        </p>
+      `;
+    } else {
+      el.innerHTML = `
+        <div class="grid-2" style="margin:8px 0;">
+          <div><small>Retenue employeur nette</small><div class="metric" style="color:var(--danger-txt);">− ${money(dedNet)}</div></div>
+          <div><small>Retenue brute</small><div class="metric" style="color:var(--danger-txt);">− ${money(dedBrut)}</div></div>
+        </div>
+        <p class="muted" style="margin:6px 0 0;font-size:13.5px;">
+          ${esc(shortMonth(curMonth))} : <b style="color:var(--danger-txt);">${money(afterCur)}</b> (− ${money(dedNet)})
+        </p>
+      `;
+    }
     return;
   }
 
   const night = x.off ? 0 : nightHours15({ ...x, amStart: x.day ? x.amStart : '' });
   const bonus = night * rate * ((Number(settings.nightRate) || 0) / 100);
   const bonusNet = bonus * 0.75;
-  const gd = !x.off && $('gd21').checked;
-  const meal = !x.off && $('meal21').checked;
+  const gd = x.allowFees && $('gd21').checked;
+  const meal = x.allowFees && $('meal21').checked;
   const fees = (gd ? Number(settings.gdRate) : 0) + (meal ? Number(settings.mealRate) : 0);
   const extra = bonusNet + fees;
 
-  const same = items.filter((a) => a.kind === 'time' && a.date === date && !isUnpaidAbsence(a));
+  const same = items.filter((a) => a.kind === 'time' && a.date === date && canHaveIndemnities(a));
   const hasGD = same.some((a) => a.gd21), hasMeal = same.some((a) => a.meal21);
-  const fixedNextFees = pNext.ind.source !== 'pointages';
-  const deltaFeesNext = fixedNextFees ? 0 : (gd && !hasGD ? Number(settings.gdRate) : 0) + (meal && !hasMeal ? Number(settings.mealRate) : 0);
+  const deltaFeesNext = (gd && !hasGD ? Number(settings.gdRate) : 0) + (meal && !hasMeal ? Number(settings.mealRate) : 0);
 
   const curAfter = curBaseNet + bonusNet;
   const nextAfter = nextBaseNet + deltaFeesNext;
@@ -1901,10 +2039,27 @@ function live22() {
 }
 
 window.fillClassicDay = () => {
+  $('tType').value = 'Jour';
   $('amStart').value = '08:00';
   $('amEnd').value = '12:00';
   $('pmStart').value = '13:00';
   $('pmEnd').value = '17:00';
+  syncPointage();
+};
+
+window.fillFridayShift = () => {
+  const refDate = /^\d{4}-\d{2}-\d{2}$/.test($('tDate')?.value || '') ? $('tDate').value : isoDate();
+  const fridayDate = plusDays(mondayOf(refDate), 4);
+  $('tDate').value = fridayDate;
+  $('tType').value = 'Jour';
+  $('amStart').value = '08:00';
+  $('amEnd').value = '11:00';
+  $('pmStart').value = '';
+  $('pmEnd').value = '';
+  $('gd21').checked = false;
+  $('meal21').checked = true;
+  $('tripMode201').value = 'back';
+  tripMode201();
   syncPointage();
 };
 
@@ -1917,31 +2072,51 @@ function syncPointage() {
   $('nightHours').classList.toggle('hidden', x.day || x.off);
   if ($('absenceHours')) $('absenceHours').classList.toggle('hidden', !x.absence);
   if ($('overtimeField')) $('overtimeField').classList.toggle('hidden', x.off);
-  if ($('absDeductionPreview')) {
-    $('absDeductionPreview').innerHTML = x.absence
-      ? `Retenue sur la paie du mois en cours : <b style="color:var(--danger-txt);">− ${money(x.absenceHours * rate)} brut</b> (soit − ${money(x.absenceHours * rate * 0.75)} net estimé)`
-      : '';
+  if ($('tripModeField')) $('tripModeField').classList.toggle('hidden', x.off);
+  if ($('indemnitiesCard')) $('indemnitiesCard').classList.toggle('hidden', !x.allowFees);
+  if (!x.allowFees) {
+    $('gd21').checked = false;
+    $('meal21').checked = false;
   }
   if ($('timePreviewLabel')) {
-    $('timePreviewLabel').textContent = x.absence ? 'Heures d’absence non rémunérée' : 'Total des heures travaillées';
+    $('timePreviewLabel').textContent = x.paidLeave
+      ? 'Heures de congé payé (retenue employeur)'
+      : x.unpaidLeave
+        ? 'Heures de congé sans solde'
+        : x.unpaidAbsence
+          ? 'Heures d’absence non rémunérée'
+          : 'Total des heures travaillées';
   }
   $('timePreview').textContent = x.absence
-    ? (x.valid ? `− ${hoursLabel(x.absenceHours)}` : '0 h')
+    ? (x.valid ? (x.absenceHours > 0 ? `− ${hoursLabel(x.absenceHours)}` : '0 h (samedi)') : '0 h')
     : (x.valid ? hoursLabel(x.hours) : '0 h');
   $('routePreview').textContent = money(x.routeHours * rate * 0.5);
-  const ind = x.off ? 0 : ($('gd21').checked ? Number(settings.gdRate) : 0) + ($('meal21').checked ? Number(settings.mealRate) : 0);
-  $('ind21').textContent = x.off
-    ? 'Aucune indemnité sur un jour non travaillé.'
-    : `Total des indemnités : ${money(ind)} · paiement automatique le mois suivant (M+1)`;
   $('tripDay29').textContent = dateFR($('tripDate201').value);
   document.querySelectorAll('[data-shift]').forEach((b) => b.classList.toggle('selected', b.dataset.shift === x.type));
   live22();
 }
 
+function applyDefaultAbsenceHours() {
+  const t = $('tType').value;
+  if (!$('absHours')) return;
+  if (t === 'Congé payé') {
+    const isSat = $('tDate').value ? new Date(`${$('tDate').value}T12:00:00`).getDay() === 6 : false;
+    $('absHours').value = isSat ? 0 : 7;
+  } else if (['Absence non rémunérée', 'Congé sans solde'].includes(t)) {
+    $('absHours').value = 7;
+  }
+}
+
 document.querySelectorAll('[data-shift]').forEach((b) => b.addEventListener('click', () => { $('tType').value = b.dataset.shift; routeDefaults19(); }));
 $('tripMode201').addEventListener('change', tripMode201);
-$('tDate').addEventListener('change', routeDefaults19);
-$('tType').addEventListener('change', routeDefaults19);
+$('tDate').addEventListener('change', () => {
+  if ($('tType').value === 'Congé payé') applyDefaultAbsenceHours();
+  routeDefaults19();
+});
+$('tType').addEventListener('change', () => {
+  applyDefaultAbsenceHours();
+  routeDefaults19();
+});
 $('tStart').addEventListener('change', syncTripNightDate);
 $('tEnd').addEventListener('change', syncTripNightDate);
 $('tSite').addEventListener('change', () => {
@@ -1955,13 +2130,13 @@ $('timeForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const x = pointageData();
   if (!x.valid || (!x.off && x.hours <= 0)) {
-    alert(x.absence ? 'Indique un nombre d’heures d’absence valide (supérieur à 0).' : 'Vérifie les horaires.');
+    alert(x.absence ? 'Indique un nombre d’heures valide (entre 0 et 24 h).' : 'Vérifie les horaires.');
     return;
   }
   const btn = e.target.querySelector('button[type="submit"]');
   if (btn) btn.disabled = true;
   try {
-    await saveItem({
+    const payload = {
       kind: 'time',
       date: $('tDate').value,
       type: x.type,
@@ -1975,9 +2150,8 @@ $('timeForm').addEventListener('submit', async (e) => {
       overtimeHours: x.off ? 0 : x.overtimeHours,
       absenceHours: x.absence ? x.absenceHours : 0,
       site: $('tSite').value.trim(),
-      note: $('tNote').value.trim(),
-      gd21: $('gd21').checked && !x.off,
-      meal21: $('meal21').checked && !x.off,
+      gd21: x.allowFees && $('gd21').checked,
+      meal21: x.allowFees && $('meal21').checked,
       routeHours: x.routeHours,
       routeDate201: x.off || $('tripMode201').value === 'none' ? '' : ($('tripDate201').value || $('tDate').value),
       routeKind: $('routeKind').value,
@@ -1990,7 +2164,14 @@ $('timeForm').addEventListener('submit', async (e) => {
       routeMaterial19: $('routeMaterial19').checked,
       routeCrew19: $('routeCrew19').checked,
       routeNote19: $('routeNote19').value.trim()
-    });
+    };
+    const wasEditing = Boolean(editingTimeId);
+    if (editingTimeId) {
+      await updateItem(editingTimeId, payload);
+      editingTimeId = null;
+    } else {
+      await saveItem(payload);
+    }
     items = await getAllItems();
     $('tStart').value = '';
     $('tEnd').value = '';
@@ -1998,20 +2179,110 @@ $('timeForm').addEventListener('submit', async (e) => {
     $('amEnd').value = '';
     $('pmStart').value = '';
     $('pmEnd').value = '';
-    $('tNote').value = '';
+    applyDefaultAbsenceHours();
     if ($('tOvertime')) $('tOvertime').value = 0;
     $('routeH').value = 0; $('routeM').value = 0;
     $('routeActualH19').value = ''; $('routeActualM19').value = '';
     $('routeNote19').value = '';
     renderAll();
-    alert(x.absence ? 'Absence non rémunérée enregistrée et déduite du salaire du mois.' : 'Pointage enregistré.');
+    alert(
+      wasEditing
+        ? 'Pointage mis à jour.'
+        : x.paidLeave
+          ? 'Congé payé enregistré.'
+          : x.unpaidLeave
+            ? 'Congé sans solde enregistré.'
+            : x.unpaidAbsence
+              ? 'Absence non rémunérée enregistrée.'
+              : 'Pointage enregistré.'
+    );
   } finally {
     if (btn) btn.disabled = false;
   }
 });
 
-window.fees25 = async (id) => {
-  await updateItem(id, { gd21: $('gd25_' + id).checked, meal21: $('meal25_' + id).checked });
+window.editPointageInForm = (id) => {
+  const x = items.find((v) => v.id === id && v.kind === 'time');
+  if (!x) return;
+
+  editingTimeId = x.id;
+  goToPage('times');
+
+  $('tDate').value = x.date || isoDate();
+  $('tType').value = x.type || 'Nuit';
+  $('tSite').value = x.site || '';
+
+  const isDay = ['Jour', 'Samedi', 'Dimanche / férié'].includes(x.type);
+  if (isDay) {
+    $('amStart').value = x.amStart || x.start || '';
+    $('amEnd').value = x.amEnd || '';
+    $('pmStart').value = x.pmStart || '';
+    $('pmEnd').value = x.pmEnd || x.end || '';
+    $('tStart').value = '';
+    $('tEnd').value = '';
+  } else {
+    $('tStart').value = x.start || '';
+    $('tEnd').value = x.end || '';
+    $('amStart').value = '';
+    $('amEnd').value = '';
+    $('pmStart').value = '';
+    $('pmEnd').value = '';
+  }
+
+  if (isDeductibleAbsence(x) && $('absHours')) {
+    $('absHours').value = getAbsenceHours(x);
+  }
+  if ($('tOvertime')) {
+    $('tOvertime').value = Number(x.overtimeHours) || 0;
+  }
+
+  $('gd21').checked = Boolean(x.gd21);
+  $('meal21').checked = Boolean(x.meal21);
+
+  if (x.routeDirection19 || Number(x.routeHours) > 0) {
+    $('tripMode201').value = x.routeDirection19 === 'Aller chantier'
+      ? 'out'
+      : x.routeDirection19 === 'Retour domicile'
+        ? 'back'
+        : 'other';
+    $('tripFields201').classList.remove('hidden');
+    $('tripDate201').value = x.routeDate201 || x.date || '';
+    $('routeFrom').value = x.routeFrom || '';
+    $('routeTo19').value = x.routeTo19 || '';
+    const rMins = Math.round((Number(x.routeHours) || 0) * 60);
+    $('routeH').value = Math.floor(rMins / 60);
+    $('routeM').value = rMins % 60;
+    $('routeKind').value = x.routeKind || 'unknown';
+    $('routeDirection19').value = x.routeDirection19 || '';
+    $('routeRole19').value = x.routeRole19 || 'Conducteur';
+    $('routeVehicle19').value = x.routeVehicle19 || 'Entreprise attribué';
+    $('routeMaterial19').checked = x.routeMaterial19 !== false;
+    $('routeCrew19').checked = Boolean(x.routeCrew19);
+    $('routeNote19').value = x.routeNote19 || '';
+  } else {
+    $('tripMode201').value = 'none';
+    $('tripFields201').classList.add('hidden');
+  }
+
+  syncPointage();
+  $('timeForm').scrollIntoView({ behavior: 'smooth', block: 'start' });
+};
+
+window.saveAbsenceEdit = async (id) => {
+  const entry = items.find((v) => v.id === id && v.kind === 'time');
+  const h = parseDecimal($('absH25_' + id)?.value, NaN);
+  const minH = isPaidLeaveEntry(entry) ? 0 : 0.25;
+  if (!Number.isFinite(h) || h < minH || h > 24) {
+    alert(`Indique un nombre d’heures valide (entre ${minH} et 24 h).`);
+    return;
+  }
+  const allowFees = isUnpaidAbsenceOnly(entry);
+  await updateItem(id, {
+    absenceHours: h,
+    gd21: allowFees && Boolean($('gd25_' + id)?.checked),
+    meal21: allowFees && Boolean($('meal25_' + id)?.checked),
+    note: ($('absNote25_' + id)?.value || '').trim()
+  });
   items = await getAllItems();
   renderAll();
 };
@@ -2027,32 +2298,56 @@ function renderTimes() {
     rows,
     (x) => monthOf(x.date),
     (x) => {
-      if (isUnpaidAbsence(x)) {
+      if (isDeductibleAbsence(x)) {
+        const paidLeave = isPaidLeaveEntry(x);
+        const unpaidLeave = isUnpaidLeaveEntry(x);
+        const titleLabel = paidLeave ? 'Congé payé' : unpaidLeave ? 'Congé sans solde' : 'Absence non rémunérée';
         const ah = getAbsenceHours(x);
         const dedBrut = ah * rate;
+        const fees = isUnpaidAbsenceOnly(x)
+          ? (x.gd21 ? Number(settings.gdRate) : 0) + (x.meal21 ? Number(settings.mealRate) : 0)
+          : 0;
+        const borderStyle = paidLeave ? 'border-color:rgba(240,190,149,0.38);' : 'border-color:var(--danger-border);';
+        const iconStyle = paidLeave ? 'background:var(--peach-soft);color:var(--peach);' : 'background:var(--danger-bg);color:var(--danger-txt);';
+        const subColor = paidLeave ? 'var(--peach)' : 'var(--danger-txt)';
+
         return `
-          <article class="entry27" style="border-color:var(--danger-border);">
+          <article class="entry27" style="${borderStyle}">
             <div class="head27">
-              <span class="symbol27" style="background:var(--danger-bg);color:var(--danger-txt);">!</span>
+              <span class="symbol27" style="${iconStyle}">${paidLeave ? '☀' : '!'}</span>
               <div class="identity27">
                 <strong>${esc(dateFR(x.date))}</strong>
-                <small style="color:var(--danger-txt);">Absence non rémunérée · ${hoursLabel(ah)}</small>
+                <small style="color:${subColor};">${titleLabel} · ${ah > 0 ? hoursLabel(ah) : 'Samedi ouvrable CIBTP'}${fees > 0 ? ` · Frais M+1 : ${money(fees)}` : ''}</small>
               </div>
-              <button type="button" class="danger" onclick="removeEntry('${esc(x.id)}')">Supprimer</button>
+              <button type="button" title="Modifier" onclick="editPointageInForm('${esc(x.id)}')">✎</button>
             </div>
             <div class="details27">
-              <div><small>Heures d'absence</small><strong>${hoursLabel(ah)}</strong><small>Déduites du mois ${esc(monthOf(x.date))}</small></div>
-              <div><small>Retenue brute</small><strong style="color:var(--danger-txt);">− ${money(dedBrut)}</strong><small>Base 151,67 h ajustée</small></div>
-              <div><small>Impact net estimé</small><strong style="color:var(--danger-txt);">− ${money(dedBrut * 0.75)}</strong><small>Estimation 75 %</small></div>
+              <div><small>Heures déduites</small><strong>${hoursLabel(ah)}</strong></div>
+              ${paidLeave || unpaidLeave
+                ? `<div><small>Retenue employeur brute</small><strong style="color:${subColor};">− ${money(dedBrut)}</strong></div>`
+                : `<div><small>Indemnités (M+1)</small><strong style="color:${fees > 0 ? 'var(--peach)' : 'inherit'};">${money(fees)}</strong><small>${x.gd21 ? 'GD ' : ''}${x.meal21 ? 'Repas' : ''}</small></div>`}
+              <div><small>Impact net employeur</small><strong style="color:${subColor};">− ${money(dedBrut * 0.75)}</strong></div>
             </div>
             ${x.note ? `<small style="display:block;">${esc(x.note)}</small>` : ''}
+            <div id="edit27_${esc(x.id)}" class="hidden editor27">
+              <div class="field" style="max-width:140px;"><label>Heures à déduire</label><input type="number" id="absH25_${esc(x.id)}" min="${paidLeave ? 0 : 0.25}" max="24" step="0.25" value="${ah}"></div>
+              <div class="field" style="min-width:180px;"><label>Observation</label><input id="absNote25_${esc(x.id)}" value="${esc(x.note || '')}" placeholder="Facultatif"></div>
+              ${isUnpaidAbsenceOnly(x) ? `
+                <label class="select31"><input type="checkbox" id="gd25_${esc(x.id)}" ${x.gd21 ? 'checked' : ''}>Grand déplacement</label>
+                <label class="select31"><input type="checkbox" id="meal25_${esc(x.id)}" ${x.meal21 ? 'checked' : ''}>Repas</label>
+              ` : ''}
+              <button type="button" class="primary" onclick="saveAbsenceEdit('${esc(x.id)}')">Enregistrer</button>
+              <button type="button" onclick="document.getElementById('edit27_${esc(x.id)}').classList.add('hidden')">Annuler</button>
+              <button type="button" class="danger" onclick="removeEntry('${esc(x.id)}')">Supprimer le pointage</button>
+            </div>
           </article>`;
       }
 
       const d = map.get(x.date);
       const first = !seen.has(x.date);
       seen.add(x.date);
-      const fees = (x.gd21 ? Number(settings.gdRate) : 0) + (x.meal21 ? Number(settings.mealRate) : 0);
+      const allowFees = canHaveIndemnities(x);
+      const fees = allowFees ? (x.gd21 ? Number(settings.gdRate) : 0) + (x.meal21 ? Number(settings.mealRate) : 0) : 0;
       const ot = Number(x.overtimeHours) || 0;
       return `
         <article class="entry27">
@@ -2062,10 +2357,10 @@ function renderTimes() {
               <strong>${esc(dateFR(x.date))}</strong>
               <small>${esc(x.site || 'Chantier non précisé')} · ${esc(x.type)} · ${hoursLabel(Number(x.hours) || 0)}${ot > 0 ? ` (dont ${hoursLabel(ot)} supp.)` : ''}</small>
             </div>
-            <button type="button" title="Modifier les indemnités" onclick="document.getElementById('edit27_${esc(x.id)}').classList.toggle('hidden')">✎</button>
+            <button type="button" title="Modifier" onclick="editPointageInForm('${esc(x.id)}')">✎</button>
           </div>
           <div class="details27">
-            <div><small>Indemnités (M+1)</small><strong>${money(fees)}</strong><small>${x.gd21 ? 'Grand déplacement ' : ''}${x.meal21 ? 'Repas' : ''}${!fees ? 'Aucune' : ''}</small></div>
+            <div><small>Indemnités (M+1)</small><strong>${money(fees)}</strong><small>${x.gd21 && allowFees ? 'Grand déplacement ' : ''}${x.meal21 && allowFees ? 'Repas' : ''}${!fees ? 'Aucune' : ''}</small></div>
             <div><small>Route déclarée</small><strong>${hoursLabel(Number(x.routeHours) || 0)}</strong><small>${esc(x.routeDirection19 || '—')}</small></div>
             <div class="gain27"><small>Gain net estimé du jour</small><strong>${d && first ? money(d.net) : d ? 'Inclus dans le jour' : '—'}</strong></div>
           </div>
@@ -2076,9 +2371,6 @@ function renderTimes() {
             ${x.report29 ? REPORT_OK_BADGE : ''}
           </div>
           <div id="edit27_${esc(x.id)}" class="hidden editor27">
-            <label class="select31"><input type="checkbox" id="gd25_${esc(x.id)}" ${x.gd21 ? 'checked' : ''}>Grand déplacement</label>
-            <label class="select31"><input type="checkbox" id="meal25_${esc(x.id)}" ${x.meal21 ? 'checked' : ''}>Repas</label>
-            <button type="button" class="primary" onclick="fees25('${esc(x.id)}')">Enregistrer</button>
             <button type="button" onclick="document.getElementById('edit27_${esc(x.id)}').classList.add('hidden')">Annuler</button>
             <button type="button" class="danger" onclick="removeEntry('${esc(x.id)}')">Supprimer le pointage</button>
           </div>
@@ -2170,25 +2462,6 @@ window.closePayViewer = () => {
   }
 };
 
-$('gdForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const btn = e.target.querySelector('button[type="submit"]');
-  if (btn) btn.disabled = true;
-  try {
-    const month = $('gdMonth').value;
-    const days = Number($('gdDays').value), meals = Number($('gdMeals').value);
-    const existing = items.find((x) => x.kind === 'gd21month' && x.month === month);
-    const payload = { kind: 'gd21month', month, days, meals, total: days * Number(settings.gdRate) + meals * Number(settings.mealRate), payMonth: addMonths(month, 1) };
-    if (existing) await updateItem(existing.id, payload);
-    else await saveItem(payload);
-    items = await getAllItems();
-    renderAll();
-    alert('Total mensuel enregistré.');
-  } finally {
-    if (btn) btn.disabled = false;
-  }
-});
-
 $('salaryMonth').addEventListener('change', renderSalary);
 
 function renderSalary() {
@@ -2215,6 +2488,14 @@ function renderSalary() {
     $('salaryNextDetail').textContent = `${p.ind.days} GD · ${p.ind.meals} R (${p.prev})`;
   }
 
+  let absSub = 'Aucune retenue ce mois';
+  if (ch.absenceHours > 0) {
+    const parts = [];
+    if (ch.unpaidHours > 0) parts.push(`absences/sans solde : ${hoursLabel(ch.unpaidHours)}`);
+    if (ch.paidLeaveHours > 0) parts.push(`congés payés : ${hoursLabel(ch.paidLeaveHours)}`);
+    absSub = `− ${money(p.absenceDeduction)} brut (${parts.join(', ')})`;
+  }
+
   if ($('hoursBreakdown')) {
     $('hoursBreakdown').innerHTML = `
       <div class="hero-kicker" style="margin-bottom:8px;">DÉTAIL DES HEURES & DÉPLACEMENTS — ${esc(monthLabelFR(m)).toUpperCase()}</div>
@@ -2222,9 +2503,9 @@ function renderSalary() {
         <div class="result" style="margin:0;"><small>Heures normales</small><div class="metric" style="font-size:22px;">${hoursLabel(ch.normalHours)}</div><small class="muted">Travaillées hors H. supp.</small></div>
         <div class="result" style="margin:0;"><small>Heures supplémentaires</small><div class="metric" style="font-size:22px;">${hoursLabel(ch.overtimeHours)}</div><small class="muted">Calendrier paiement à confirmer</small></div>
         <div class="result" style="margin:0;"><small>Heures de nuit (22 h–06 h)</small><div class="metric" style="font-size:22px;">${hoursLabel(ch.nightHours)}</div><small class="muted">Majoration payée sur ${esc(m)}</small></div>
-        <div class="result" style="margin:0;"><small>Absences non rémunérées</small><div class="metric" style="font-size:22px;${ch.absenceHours > 0 ? 'color:var(--danger-txt);' : ''}">${hoursLabel(ch.absenceHours)}</div><small class="muted">${ch.absenceHours > 0 ? `Retenue : − ${money(p.absenceDeduction)} brut` : 'Aucune retenue ce mois'}</small></div>
+        <div class="result" style="margin:0;"><small>Retenues (absences & CP)</small><div class="metric" style="font-size:22px;">${hoursLabel(ch.absenceHours)}</div><small class="muted">${esc(absSub)}</small></div>
         <div class="result" style="margin:0;"><small>Heures réellement travaillées</small><div class="metric" style="font-size:22px;">${hoursLabel(ch.workedHours)}</div><small class="muted">${ch.workedDays} jour(s) pointé(s) sur ${esc(m)}</small></div>
-        <div class="result" style="margin:0;"><small>Heures payées (mensualisées)</small><div class="metric peach" style="font-size:22px;">${hoursLabel(ch.paidHours)}</div><small class="muted">151,67 h − absences</small></div>
+        <div class="result" style="margin:0;"><small>Heures payées (mensualisées)</small><div class="metric" style="font-size:22px;">${hoursLabel(ch.paidHours)}</div><small class="muted">151,67 h − retenues</small></div>
         <div class="result" style="margin:0;"><small>Grands déplacements (M-1)</small><div class="metric peach" style="font-size:22px;">${p.ind.days} j</div><small class="muted">${money(p.ind.gd)} · acquis en ${esc(p.prev)}</small></div>
         <div class="result" style="margin:0;"><small>Repas (M-1)</small><div class="metric peach" style="font-size:22px;">${p.ind.meals}</div><small class="muted">${money(p.ind.meal)} · acquis en ${esc(p.prev)}</small></div>
       </div>
@@ -2233,25 +2514,11 @@ function renderSalary() {
 
   $('v15PayDetail').innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
-      <span>Brut : <b>${money(p.gross)}</b> · Net estimé : <b>${money(p.gross * 0.75)}</b> · Indemnités : <b style="color:var(--peach);">${money(p.gdTotal)}</b></span>
-      <b style="color:var(--peach);font-size:16px;">Total estimé : ${money(p.gross * 0.75 + p.gdTotal)}</b>
+      <span>Brut : <b>${money(p.gross)}</b> · Net employeur estimé : <b>${money(p.gross * 0.75)}</b> · Indemnités : <b style="color:var(--peach);">${money(p.gdTotal)}</b></span>
+      <b style="color:var(--peach);font-size:16px;">Total employeur estimé : ${money(p.gross * 0.75 + p.gdTotal)}</b>
     </div>
-    <p class="muted" style="margin:6px 0 0;font-size:13px;">Estimation à 75 % du brut (hors trajets et retenues).</p>
+    <p class="muted" style="margin:6px 0 0;font-size:13px;">Estimation à 75 % du brut (hors trajets et versements CIBTP).</p>
   `;
-
-  const gds = items.filter((x) => x.kind === 'gd21month' || x.kind === 'gd').sort((a, b) => b.month.localeCompare(a.month));
-  const summaryFooter = `<p class="muted mt-8" style="font-size:13.5px;margin-bottom:0;">Déplacements ${esc(p.prev)} → paie ${esc(m)} (M+1) : ${p.ind.days} GD + ${p.ind.meals} repas · ${esc(p.ind.source)}</p>`;
-  $('gdRows').innerHTML = renderChronoFolders(
-    'gd_months',
-    gds,
-    (x) => x.month,
-    (x) => {
-      const dynamicTotal = (Number(x.days) || 0) * gdRateVal + (Number(x.meals) || 0) * mealRateVal;
-      return `<div class="result" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin:6px 0;"><span><b>${esc(x.month)}</b> (payé sur bulletin ${esc(addMonths(x.month, 1))}) : ${x.days} GD + ${x.meals} repas = <b>${money(dynamicTotal)}</b></span><button type="button" class="danger" onclick="removeEntry('${esc(x.id)}')">Supprimer</button></div>`;
-    },
-    '',
-    true
-  ) + summaryFooter;
 }
 
 function getLatestPayslipForMonth(payMonth) {
@@ -2341,7 +2608,6 @@ $('payImport').addEventListener('submit', async (e) => {
         settings = { ...settings, rate: parsed.rate };
         await saveSettingsToStorage(settings);
         $('rate').value = settings.rate;
-        if ($('cpRate')) $('cpRate').value = (7 * settings.rate).toFixed(2);
         notes.push(`Taux horaire actualisé à ${newStr} €`);
       }
     }
@@ -2386,11 +2652,7 @@ function renderPayslips() {
 }
 
 /* =========================================
-   ANALYSE DE PAIE : EXTRACTION AUTO BULLETIN (LIGNE PAR LIGNE)
-   - Sélecteur #cmpMonth = mois du bulletin (M)
-   - Base brute, absences & majoration de nuit = mois M
-   - Grands déplacements & Repas = mois M-1
-   - Écart = Bulletin − Prévision (négatif si le bulletin paie moins que prévu)
+   ANALYSE DE PAIE : EXTRACTION AUTO BULLETIN
    ========================================= */
 async function extractPdfLines(file) {
   const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
@@ -2484,18 +2746,15 @@ function parseBulletinLinesValues(lines, fallbackMonth = '') {
           const m = cellNorm.match(re);
           if (!m || forbid.test(cellNorm)) continue;
 
-          // 1. Montant dans la même cellule juste après le libellé
           const afterLabel = cellNorm.slice((m.index ?? 0) + m[0].length);
           const sameCellNums = extractMoneyNums(afterLabel).filter((n) => n > 0);
           if (sameCellNums.length) return sameCellNums[0];
 
-          // 2. Montant dans les cellules à droite sur la même ligne
           for (let k = c + 1; k < cells.length; k++) {
             const rightNums = extractMoneyNums(cells[k]).filter((n) => n > 0);
             if (rightNums.length) return rightNums[0];
           }
 
-          // 3. Montant sur les 1 à 2 lignes en dessous (cas des tableaux récapitulatifs)
           for (let offset = 1; offset <= 2 && i + offset < lines.length; offset++) {
             const nextCells = String(lines[i + offset] || '').split('|').map((s) => s.trim());
             const nextAllNums = nextCells.flatMap((s) => extractMoneyNums(s)).filter((n) => n > 0);
@@ -2545,7 +2804,6 @@ function parseBulletinLinesValues(lines, fallbackMonth = '') {
     };
   }
 
-  // Salaire de base + taux horaire brut
   let base;
   let rate;
   const baseLine = lines.find((l) => /^\s*Salaire\s+de\s+base\b/i.test(l));
@@ -2557,7 +2815,6 @@ function parseBulletinLinesValues(lines, fallbackMonth = '') {
     }
   }
 
-  // Cumul annuel & date d'arrêté
   const cumHours =
     findFirstValue(/Cumul\s+des\s+heures\s+travaill[ée]es\s+depuis\s+octobre/i) ??
     findFirstValue(/Cumul\s+des\s+heures\s+travaill[ée]es/i);
@@ -2682,7 +2939,7 @@ window.cmpLoad = async () => {
 
     let subNote = '';
     if (i === 0 && p.absenceHours > 0) {
-      subNote = `<small style="display:block;margin-top:4px;color:var(--danger-txt);">Absences non rémunérées de ${esc(payMonth)} déduites : − ${hoursLabel(p.absenceHours)} (− ${money(p.absenceDeduction)})</small>`;
+      subNote = `<small style="display:block;margin-top:4px;color:var(--danger-txt);">Retenues (absences & congés payés) de ${esc(payMonth)} : − ${hoursLabel(p.absenceHours)} (− ${money(p.absenceDeduction)})</small>`;
     } else if (i === 1) {
       subNote = `<small class="muted" style="display:block;margin-top:4px;">Heures de nuit de ${esc(monthLabelFR(payMonth))} (${hoursLabel(p.curHours.nightHours)})</small>`;
     } else if (isQty) {
@@ -2928,22 +3185,297 @@ function claimRender() {
   }
 }
 $('cmpMonth').addEventListener('change', cmpLoad);
+/* =========================================
+   CONGÉS CIBTP (EXERCICE 1ER MAI — 30 AVRIL, 30 JOURS, MODIFICATION, REDIRECTION & SIMULATEUR)
+   ========================================= */
+function cibtpExerciseYearForDate(isoStr) {
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(String(isoStr || '')) ? isoStr : isoDate();
+  const y = Number(d.slice(0, 4));
+  const m = Number(d.slice(5, 7));
+  return m < 5 ? y - 1 : y;
+}
 
-/* Congés CIBTP */
+function cibtpExerciseYear() {
+  return cibtpExerciseYearForDate(isoDate()) + cibtpYearOffset;
+}
+
+function expandCibtpDates(startIso, endIso) {
+  if (!startIso || !endIso || startIso > endIso) return [];
+  const hol = new Map();
+  const days = [];
+  for (let d = new Date(`${startIso}T12:00:00`), end = new Date(`${endIso}T12:00:00`); d <= end; d.setDate(d.getDate() + 1)) {
+    const key = isoDate(d);
+    const dow = d.getDay();
+    if (dow === 0) continue; // dimanche exclu
+    const y = d.getFullYear();
+    if (!hol.has(y)) hol.set(y, leaveHolidays(y));
+    if (hol.get(y).has(key)) continue; // jour férié exclu
+    const isSaturday = dow === 6;
+    days.push({
+      date: key,
+      month: monthOf(key),
+      isSaturday,
+      hours: isSaturday ? 0 : 7
+    });
+  }
+  return days;
+}
+
+function updateCibtpPreview() {
+  const s = $('cpStart')?.value;
+  const e = $('cpEnd')?.value;
+  const el = $('cpFormPreview');
+  if (!s || !e || s > e) {
+    if (el) el.textContent = '';
+    return;
+  }
+  const expanded = expandCibtpDates(s, e);
+  const ouvrables = expanded.length;
+  const ouvres = expanded.filter((d) => !d.isSaturday).length;
+  if ($('cpDays')) $('cpDays').value = ouvrables;
+
+  const byMonth = new Map();
+  for (const d of expanded) {
+    if (d.hours > 0) byMonth.set(d.month, (byMonth.get(d.month) || 0) + d.hours);
+  }
+  const split = [...byMonth.entries()].map(([ym, h]) => `${monthLabelFR(ym)} : −${hoursLabel(h)}`).join(' · ');
+  if (el) {
+    el.innerHTML = ouvrables
+      ? `<b style="color:var(--peach);">${ouvrables} jour(s) ouvrable(s) CIBTP</b> · <b>${ouvres} jour(s) ouvré(s)</b> = <b>− ${hoursLabel(ouvres * 7)}</b> sur le brut employeur${split ? ` (${esc(split)})` : ''}.`
+      : 'Aucun jour ouvrable sur cette période.';
+  }
+}
+
+['cpStart', 'cpEnd'].forEach((id) => {
+  if ($(id)) $(id).addEventListener('change', () => {
+    if ($('cpStart')?.value && $('cpEnd')) $('cpEnd').min = $('cpStart').value;
+    updateCibtpPreview();
+  });
+});
+
+if ($('cpYearPrev')) $('cpYearPrev').addEventListener('click', () => { cibtpYearOffset--; renderCibtp(); });
+if ($('cpYearNext')) $('cpYearNext').addEventListener('click', () => { cibtpYearOffset++; renderCibtp(); });
+if ($('cpYearNow')) $('cpYearNow').addEventListener('click', () => { cibtpYearOffset = 0; renderCibtp(); });
+
+if ($('cpAllowanceForm')) {
+  $('cpAllowanceForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const y = cibtpExerciseYear();
+    const val = parseDecimal($('cpAllowanceInput')?.value, NaN);
+    if (!Number.isFinite(val) || val < 0 || val > 90) {
+      alert('Indique un nombre de jours ouvrables valide (entre 0 et 90).');
+      return;
+    }
+    const btn = e.target.querySelector('button[type="submit"]');
+    if (btn) btn.disabled = true;
+    try {
+      settings.cibtpAllowances = {
+        ...(settings.cibtpAllowances || {}),
+        [y]: val
+      };
+      await saveSettingsToStorage(settings);
+      renderCibtp();
+      alert('Droits de l’exercice CIBTP mis à jour.');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+}
+
+async function syncLinkedPaidLeaveEntries(leaveId, start, end, expanded) {
+  const existingLinked = items.filter((x) => x.kind === 'time' && x.cibtpId === leaveId);
+  if (existingLinked.length) {
+    await deleteItemsBatch(existingLinked.map((x) => x.id));
+  }
+
+  const remainingTimes = items.filter((x) => x.kind === 'time' && x.cibtpId !== leaveId);
+  const newEntries = [];
+  let skipped = 0;
+
+  for (const d of expanded) {
+    const clash = remainingTimes.find((x) => x.date === d.date && !isPaidLeaveEntry(x));
+    if (clash) {
+      skipped++;
+      continue;
+    }
+    const alreadyPaidLeave = remainingTimes.find((x) => x.date === d.date && isPaidLeaveEntry(x));
+    if (alreadyPaidLeave) continue;
+
+    newEntries.push({
+      kind: 'time',
+      cibtpId: leaveId,
+      date: d.date,
+      type: 'Congé payé',
+      start: '',
+      end: '',
+      amStart: '',
+      amEnd: '',
+      pmStart: '',
+      pmEnd: '',
+      hours: 0,
+      overtimeHours: 0,
+      absenceHours: d.hours,
+      site: 'Congés payés CIBTP',
+      note: `Congés payés (${formatDateSlash(start)} → ${formatDateSlash(end)})`,
+      gd21: false,
+      meal21: false,
+      routeHours: 0
+    });
+  }
+
+  if (newEntries.length) {
+    await importItemsBatch(newEntries);
+  }
+  return { createdCount: newEntries.length, skipped };
+}
+
+function fillLeaveIdentityIfEmpty() {
+  const lastEl = $('leaveLastName');
+  const firstEl = $('leaveFirstName');
+  if (!lastEl || !firstEl) return;
+
+  if (!lastEl.value.trim() && settings.leaveLastName) {
+    lastEl.value = settings.leaveLastName;
+  }
+  if (!firstEl.value.trim() && settings.leaveFirstName) {
+    firstEl.value = settings.leaveFirstName;
+  }
+
+  if (!lastEl.value.trim() || !firstEl.value.trim()) {
+    const emailLocal = String(userProfile?.email || currentUser?.email || '').split('@')[0] || '';
+    const parts = emailLocal.split(/[._-]+/).filter(Boolean);
+    if (!firstEl.value.trim() && parts[0]) {
+      firstEl.value = capitalizeFirst(parts[0]);
+    }
+    if (!lastEl.value.trim() && parts.length > 1) {
+      lastEl.value = parts.slice(1).join(' ').toUpperCase();
+    }
+  }
+}
+
+['leaveLastName', 'leaveFirstName'].forEach((id) => {
+  if ($(id)) {
+    $(id).addEventListener('change', async () => {
+      settings = {
+        ...settings,
+        leaveLastName: $('leaveLastName')?.value.trim() || '',
+        leaveFirstName: $('leaveFirstName')?.value.trim() || ''
+      };
+      await saveSettingsToStorage(settings);
+    });
+  }
+});
+
+function goToLeaveSheetAfterCibtp(start, end, days) {
+  goToPage('admin');
+  fillLeaveIdentityIfEmpty();
+
+  if ($('leaveType')) $('leaveType').value = 'Congé payé*';
+  if ($('leaveStart')) $('leaveStart').value = start || '';
+  if ($('leaveEnd')) {
+    $('leaveEnd').min = start || '';
+    $('leaveEnd').value = end || '';
+  }
+  if ($('leaveMode')) $('leaveMode').value = 'legal';
+  if ($('leaveDays')) {
+    $('leaveDays').value = Number(days) || countBusinessDays(start, end, 'legal');
+  }
+
+  if (typeof invalidateLeave === 'function') invalidateLeave();
+
+  const sigZone = $('leaveSignature') || $('leaveForm');
+  if (sigZone) {
+    sigZone.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+}
+
 $('cpForm').addEventListener('submit', async (e) => {
   e.preventDefault();
-  if ($('cpStart').value > $('cpEnd').value) { alert('Dates invalides.'); return; }
+  const start = $('cpStart').value;
+  const end = $('cpEnd').value;
+  if (!start || !end || start > end) { alert('Dates invalides.'); return; }
+
+  const expanded = expandCibtpDates(start, end);
+  if (!expanded.length) {
+    alert('Aucun jour ouvrable (hors dimanches et jours fériés) sur cette période.');
+    return;
+  }
+
+  const days = Number($('cpDays').value) || expanded.length;
   const btn = e.target.querySelector('button[type="submit"]');
   if (btn) btn.disabled = true;
+
   try {
-    await saveItem({ kind: 'cibtp', start: $('cpStart').value, end: $('cpEnd').value, days: Number($('cpDays').value), status: $('cpStatus').value });
+    const leaveId = await saveItem({
+      kind: 'cibtp',
+      start,
+      end,
+      days,
+      workDays: expanded.filter((d) => !d.isSaturday).length,
+      deductedHours: expanded.reduce((n, d) => n + d.hours, 0)
+    });
+
+    await syncLinkedPaidLeaveEntries(leaveId, start, end, expanded);
+
     items = await getAllItems();
     e.target.reset();
-    renderCibtp();
+    if ($('cpFormPreview')) $('cpFormPreview').textContent = '';
+    renderAll();
+    goToLeaveSheetAfterCibtp(start, end, days);
   } finally {
     if (btn) btn.disabled = false;
   }
 });
+
+window.onEditCibtpDatesChange = (id) => {
+  const s = $('cpEditStart_' + id)?.value;
+  const e = $('cpEditEnd_' + id)?.value;
+  if (!s || !e || s > e) return;
+  const exp = expandCibtpDates(s, e);
+  if ($('cpEditDays_' + id)) $('cpEditDays_' + id).value = exp.length;
+};
+
+window.saveCibtpLeaveEdit = async (id) => {
+  const start = $('cpEditStart_' + id)?.value;
+  const end = $('cpEditEnd_' + id)?.value;
+  if (!start || !end || start > end) {
+    alert('Dates invalides.');
+    return;
+  }
+  const expanded = expandCibtpDates(start, end);
+  if (!expanded.length) {
+    alert('Aucun jour ouvrable (hors dimanches et jours fériés) sur cette période.');
+    return;
+  }
+  const days = Number($('cpEditDays_' + id)?.value) || expanded.length;
+
+  await updateItem(id, {
+    start,
+    end,
+    days,
+    workDays: expanded.filter((d) => !d.isSaturday).length,
+    deductedHours: expanded.reduce((n, d) => n + d.hours, 0)
+  });
+
+  await syncLinkedPaidLeaveEntries(id, start, end, expanded);
+  items = await getAllItems();
+  renderAll();
+};
+
+window.removeCibtpLeave = async (id) => {
+  const linkedTimes = items.filter((x) => x.kind === 'time' && x.cibtpId === id);
+  const msg = linkedTimes.length
+    ? `Supprimer cette période de congés payés ainsi que les ${linkedTimes.length} pointage(s) générés automatiquement ?`
+    : 'Supprimer cette période de congés payés ?';
+  if (!confirm(msg)) return;
+
+  await deleteItem(id);
+  if (linkedTimes.length) {
+    await deleteItemsBatch(linkedTimes.map((x) => x.id));
+  }
+  items = await getAllItems();
+  renderAll();
+};
 
 $('cpPayForm').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -2959,38 +3491,77 @@ $('cpPayForm').addEventListener('submit', async (e) => {
   }
 });
 
-window.cpChange = async (id, status) => {
-  await updateItem(id, { status });
-  items = await getAllItems();
-  renderCibtp();
+window.simRemainingCibtp = () => {
+  const y = cibtpExerciseYear();
+  const exStart = `${y}-05-01`;
+  const exEnd = `${y + 1}-04-30`;
+  const allowance = Number((settings.cibtpAllowances || {})[y] ?? 30);
+  const taken = items
+    .filter((x) => x.kind === 'cibtp' && x.start >= exStart && x.start <= exEnd)
+    .reduce((n, x) => n + Number(x.days || 0), 0);
+  const remaining = Math.max(0, allowance - taken);
+  if ($('cpSim')) {
+    $('cpSim').value = remaining;
+    renderCibtp();
+  }
 };
 
 function renderCibtp() {
-  const list = items.filter((x) => x.kind === 'cibtp').sort((a, b) => b.start.localeCompare(a.start));
-  const pending = list.reduce((n, x) => n + Number(x.days || 0), 0);
-  const paid = list.filter((x) => x.status === 'Indemnisé').reduce((n, x) => n + Number(x.days || 0), 0);
+  const y = cibtpExerciseYear();
+  const exStart = `${y}-05-01`;
+  const exEnd = `${y + 1}-04-30`;
+  const allowance = Number((settings.cibtpAllowances || {})[y] ?? 30);
+
+  if ($('cpPeriodLabel')) $('cpPeriodLabel').textContent = `1er mai ${y} — 30 avr. ${y + 1}`;
+  if ($('cpAllowanceInput')) $('cpAllowanceInput').value = allowance;
+
+  const allLeaves = items.filter((x) => x.kind === 'cibtp').sort((a, b) => b.start.localeCompare(a.start));
+  const exLeaves = allLeaves.filter((x) => x.start >= exStart && x.start <= exEnd);
+
+  const taken = exLeaves.reduce((n, x) => n + Number(x.days || 0), 0);
+  const remaining = allowance - taken;
+
+  if ($('cpSimRemainingBtn')) {
+    $('cpSimRemainingBtn').textContent = `Simuler mes ${Math.max(0, remaining)} j restants`;
+  }
+
   $('cpSummary').innerHTML = `
     <div class="grid-3" style="margin-bottom:0;">
-      <div class="result" style="margin:0;"><small>Jours saisis</small><div class="metric">${pending} j</div></div>
-      <div class="result" style="margin:0;"><small>Indemnisés</small><div class="metric peach">${paid} j</div></div>
-      <div class="result" style="margin:0;"><small>Reste à indemniser</small><div class="metric">${pending - paid} j</div></div>
+      <div class="result" style="margin:0;"><small>Droits de l'exercice</small><div class="metric">${allowance} j</div><small class="muted">Réinitialisé au 01/05/${y}</small></div>
+      <div class="result" style="margin:0;"><small>Jours ouvrables posés</small><div class="metric">${taken} j</div><small class="muted">Décomptés CIBTP</small></div>
+      <div class="result" style="margin:0;"><small>Congés restants</small><div class="metric ${remaining < 0 ? '' : 'peach'}" style="${remaining < 0 ? 'color:var(--danger-txt);' : ''}">${remaining} j</div><small class="muted">Avant le 30/04/${y + 1}</small></div>
     </div>`;
 
   $('cpList').innerHTML = renderChronoFolders(
     'cibtp_leaves',
-    list,
+    exLeaves,
     (x) => monthOf(x.start),
-    (x) => `
-      <div class="result" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin:6px 0;">
-        <span><b>${esc(x.start)} → ${esc(x.end)}</b> · ${x.days} j</span>
-        <div class="actions">
-          <select style="width:auto;min-height:36px;" onchange="cpChange('${esc(x.id)}', this.value)">
-            ${['Prévu', 'Demandé', 'Validé', 'Indemnisé'].map((k) => `<option ${k === x.status ? 'selected' : ''}>${k}</option>`).join('')}
-          </select>
-          <button type="button" class="danger" onclick="removeEntry('${esc(x.id)}')">Supprimer</button>
-        </div>
-      </div>`,
-    '<p class="muted">Aucun congé CIBTP enregistré.</p>'
+    (x) => {
+      const exp = expandCibtpDates(x.start, x.end);
+      const dedH = x.deductedHours != null ? Number(x.deductedHours) : exp.reduce((n, d) => n + d.hours, 0);
+      const linkedCount = items.filter((t) => t.kind === 'time' && t.cibtpId === x.id).length;
+      return `
+        <div class="result" style="margin:6px 0;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+            <div>
+              <b>${esc(formatDateSlash(x.start))} → ${esc(formatDateSlash(x.end))}</b> · <b style="color:var(--peach);">${x.days} j ouvrables</b>
+              <br><small class="muted">Retenue employeur : −${hoursLabel(dedH)}${linkedCount ? ` · ${linkedCount} pointage(s) liés` : ''}</small>
+            </div>
+            <div class="actions">
+              <button type="button" onclick="document.getElementById('cpEdit_${esc(x.id)}').classList.toggle('hidden')">✎ Modifier</button>
+              <button type="button" class="danger" onclick="removeCibtpLeave('${esc(x.id)}')">Supprimer</button>
+            </div>
+          </div>
+          <div id="cpEdit_${esc(x.id)}" class="hidden editor27 mt-12">
+            <div class="field" style="max-width:170px;"><label>Du</label><input type="date" id="cpEditStart_${esc(x.id)}" value="${esc(x.start)}" onchange="onEditCibtpDatesChange('${esc(x.id)}')"></div>
+            <div class="field" style="max-width:170px;"><label>Au (inclus)</label><input type="date" id="cpEditEnd_${esc(x.id)}" value="${esc(x.end)}" onchange="onEditCibtpDatesChange('${esc(x.id)}')"></div>
+            <div class="field" style="max-width:140px;"><label>Jours CIBTP</label><input type="number" id="cpEditDays_${esc(x.id)}" min="1" max="365" value="${Number(x.days) || 1}"></div>
+            <button type="button" class="primary" onclick="saveCibtpLeaveEdit('${esc(x.id)}')">Enregistrer</button>
+            <button type="button" onclick="document.getElementById('cpEdit_${esc(x.id)}').classList.add('hidden')">Annuler</button>
+          </div>
+        </div>`;
+    },
+    `<p class="muted">Aucun congé payé enregistré sur l'exercice 1er mai ${y} — 30 avr. ${y + 1}.</p>`
   );
 
   const payments = items.filter((x) => x.kind === 'cppay16').sort((a, b) => b.date.localeCompare(a.date));
@@ -3005,15 +3576,27 @@ function renderCibtp() {
     '<p class="muted">Aucun versement enregistré.</p>'
   ) + payTotalFooter;
 
-  const sim = (Number($('cpSim').value) || 0) * (Number($('cpRate').value) || 0);
-  const net = sim * ((Number($('cpRatio').value) || 0) / 100);
-  $('cpEstimate').innerHTML = `Brut estimé : <b>${money(sim)}</b> · Net estimé : <b style="color:var(--peach);">${money(net)}</b>`;
+  const simDays = parseDecimal($('cpSim')?.value, 0);
+  const simRate = parseDecimal($('cpRate')?.value, 109.45);
+  const simRatio = parseDecimal($('cpRatio')?.value, 77.02);
+  const simPas = parseDecimal($('cpPas')?.value, 2);
+
+  const brut = simDays * simRate;
+  const netSocial = brut * (simRatio / 100);
+  const pasAmount = netSocial * (simPas / 100);
+  const netVire = Math.max(0, netSocial - pasAmount);
+
+  $('cpEstimate').innerHTML = `
+    <div class="grid-4" style="margin-bottom:0;">
+      <div><small>Montant brut</small><div class="metric" style="font-size:21px;">${money(brut)}</div><small class="muted">${simDays} j × ${money(simRate)}</small></div>
+      <div><small>Net social / avant impôt</small><div class="metric" style="font-size:21px;">${money(netSocial)}</div><small class="muted">${simRatio.toLocaleString('fr-FR')} % du brut</small></div>
+      <div><small>Prélèvement à la source</small><div class="metric" style="font-size:21px;color:var(--danger-txt);">− ${money(pasAmount)}</div><small class="muted">Taux : ${simPas.toLocaleString('fr-FR')} %</small></div>
+      <div><small>Net viré estimé</small><div class="metric peach" style="font-size:21px;">${money(netVire)}</div><small class="muted">${simDays > 0 ? `${money(netVire / simDays)} / j` : '—'}</small></div>
+    </div>`;
 }
-['cpSim', 'cpRate', 'cpRatio'].forEach((id) => $(id).addEventListener('input', renderCibtp));
-['cpStart', 'cpEnd'].forEach((id) => $(id).addEventListener('change', () => {
-  const n = countBusinessDays($('cpStart').value, $('cpEnd').value, 'work');
-  if (n !== '') $('cpDays').value = n;
-}));
+['cpSim', 'cpRate', 'cpRatio', 'cpPas'].forEach((id) => {
+  if ($(id)) $(id).addEventListener('input', renderCibtp);
+});
 
 /* =========================================
    BIBLE TECHNIQUE COMMUNE (ADMINS PUBLIENT, TOUS CONSULTENT)
@@ -3554,7 +4137,7 @@ window.loadReportAccess = () => {
 
   const a = $('reportStart').value, b = $('reportEnd').value;
   if (!a || !b || a > b) { alert('Sélectionne une période valide.'); return; }
-  const t = items.filter((x) => x.kind === 'time' && !isUnpaidAbsence(x) && x.date >= a && x.date <= b).sort((x, y) => x.date.localeCompare(y.date));
+  const t = items.filter((x) => x.kind === 'time' && !isDeductibleAbsence(x) && x.date >= a && x.date <= b).sort((x, y) => x.date.localeCompare(y.date));
   box.innerHTML = t.length
     ? t.map((x) => `
         <div class="result">
@@ -3582,13 +4165,29 @@ window.saveTrackAccess = async (id) => {
 
 function listDaily29() {
   const a = $('reportStart').value, b = $('reportEnd').value;
-  const t = items.filter((x) => x.kind === 'time' && !isUnpaidAbsence(x) && (!a || x.date >= a) && (!b || x.date <= b) && Number(x.hours) > 0).sort((x, y) => y.date.localeCompare(x.date));
+  const t = items.filter((x) =>
+    x.kind === 'time' &&
+    (!isDeductibleAbsence(x) || isUnpaidAbsenceOnly(x)) &&
+    (!a || x.date >= a) &&
+    (!b || x.date <= b) &&
+    (isUnpaidAbsenceOnly(x) || Number(x.hours) > 0)
+  ).sort((x, y) => y.date.localeCompare(x.date));
+
   $('dailyList29').innerHTML = t.length
-    ? t.map((x) => `
-        <div class="dailyLine29">
-          <span><b style="text-transform:capitalize;">${esc(dateFR(x.date))}</b><br><small class="muted">${esc(x.site || 'Chantier')} · ${esc(x.type)} · ${x.report29 ? REPORT_OK_BADGE : 'À compléter'}</small></span>
-          <button type="button" onclick="openDaily29('${esc(x.id)}')">${x.report29 ? 'Modifier' : 'Ajouter'}</button>
-        </div>`).join('')
+    ? t.map((x) => {
+        if (isUnpaidAbsenceOnly(x)) {
+          return `
+            <div class="dailyLine29">
+              <span><b style="text-transform:capitalize;">${esc(dateFR(x.date))}</b><br><small style="color:var(--danger-txt);">${esc(x.site || 'Chantier')} · Absent (${hoursLabel(getAbsenceHours(x))}) · Inclus auto</small></span>
+              <span class="tag" style="background:var(--danger-bg);color:var(--danger-txt);">Absent</span>
+            </div>`;
+        }
+        return `
+          <div class="dailyLine29">
+            <span><b style="text-transform:capitalize;">${esc(dateFR(x.date))}</b><br><small class="muted">${esc(x.site || 'Chantier')} · ${esc(x.type)} · ${x.report29 ? REPORT_OK_BADGE : 'À compléter'}</small></span>
+            <button type="button" onclick="openDaily29('${esc(x.id)}')">${x.report29 ? 'Modifier' : 'Ajouter'}</button>
+          </div>`;
+      }).join('')
     : '<p class="muted">Aucun pointage travaillé sur cette période.</p>';
 }
 ['reportStart', 'reportEnd'].forEach((id) => $(id).addEventListener('change', () => {
@@ -3690,17 +4289,35 @@ window.saveDaily29 = async (id) => {
 function build31() {
   const a = $('reportStart').value, b = $('reportEnd').value;
   if (!a || !b || a > b) { alert('Sélectionne une période valide.'); return null; }
-  const t = items.filter((x) => x.kind === 'time' && !isUnpaidAbsence(x) && x.date >= a && x.date <= b && (Number(x.hours) > 0 || Number(x.routeHours) > 0)).sort((x, y) => x.date.localeCompare(y.date));
+  const t = items.filter((x) =>
+    x.kind === 'time' &&
+    (!isDeductibleAbsence(x) || isUnpaidAbsenceOnly(x)) &&
+    x.date >= a &&
+    x.date <= b &&
+    (isUnpaidAbsenceOnly(x) || Number(x.hours) > 0 || Number(x.routeHours) > 0)
+  ).sort((x, y) => x.date.localeCompare(y.date));
+
   const f = items.filter((x) => x.kind === 'site' && x.date >= a && x.date <= b && ['ARF', 'Photo chantier'].includes(x.type));
-  const days = new Set(t.filter((x) => Number(x.hours) > 0).map((x) => x.date)).size;
-  const lines = [`Période : ${dateFR(a)} au ${dateFR(b)}`, `Jours travaillés : ${days}`, '', '1. POINTAGES'];
+  const days = new Set(t.filter((x) => !isUnpaidAbsenceOnly(x) && Number(x.hours) > 0).map((x) => x.date)).size;
+  const absentCount = new Set(t.filter((x) => isUnpaidAbsenceOnly(x)).map((x) => x.date)).size;
+  const lines = [`Période : ${dateFR(a)} au ${dateFR(b)}`, `Jours travaillés : ${days}${absentCount ? ` · Absents : ${absentCount} j` : ''}`, '', '1. POINTAGES'];
   t.forEach((x) => {
+    if (isUnpaidAbsenceOnly(x)) {
+      const ah = getAbsenceHours(x);
+      lines.push(`${dateFR(x.date)} — ${x.site || 'Chantier'} — Absent (${hoursLabel(ah)})${x.note ? ' — ' + x.note : ''}`);
+      return;
+    }
     const slots = x.amStart ? [[x.amStart, x.amEnd], [x.pmStart, x.pmEnd]] : [[x.start, x.end]];
     lines.push(`${dateFR(x.date)} — ${x.site || 'Chantier'} — ${x.type} | ${slots.filter((z) => z[0] && z[1]).map((z) => z.join('–')).join(' / ')} | Travail : ${hoursLabel(Number(x.hours) || 0)} | Route : ${hoursLabel(Number(x.routeHours) || 0)}`);
   });
-  lines.push(`Total travail : ${hoursLabel(t.reduce((n, x) => n + (Number(x.hours) || 0), 0))}`, `Total route : ${hoursLabel(t.reduce((n, x) => n + (Number(x.routeHours) || 0), 0))}`, '', '2. RAPPORTS D’INTERVENTION');
+  lines.push(`Total travail : ${hoursLabel(t.filter((x) => !isUnpaidAbsenceOnly(x)).reduce((n, x) => n + (Number(x.hours) || 0), 0))}`, `Total route : ${hoursLabel(t.filter((x) => !isUnpaidAbsenceOnly(x)).reduce((n, x) => n + (Number(x.routeHours) || 0), 0))}`, '', '2. RAPPORTS D’INTERVENTION');
   const latest = new Map();
-  t.filter((x) => Number(x.hours) > 0).forEach((x) => {
+  t.filter((x) => isUnpaidAbsenceOnly(x) || Number(x.hours) > 0).forEach((x) => {
+    if (isUnpaidAbsenceOnly(x)) {
+      lines.push('', `${dateFR(x.date)} — ${x.site || 'Chantier'} — Absent (${hoursLabel(getAbsenceHours(x))})`);
+      if (x.note) lines.push(`Observations : ${x.note}`);
+      return;
+    }
     lines.push('', `${dateFR(x.date)} — ${x.site || 'Chantier'}`);
     const rs = installations30(x);
     if (!rs.length) lines.push('Rapport non renseigné.');
@@ -3811,6 +4428,7 @@ window.removeEntry = async (id) => {
   if (!confirm('Supprimer cet élément ?')) return;
   await deleteItem(id);
   await deleteLocalPdf(id).catch(() => {});
+  if (editingTimeId === id) editingTimeId = null;
   if (activeClaimId === id) activeClaimId = null;
   if (currentPayId === id) closePayViewer();
   if (currentDocId === id) closeDocViewer();
@@ -3841,7 +4459,6 @@ $('saveSettings').addEventListener('click', async () => {
     mealRate
   };
   await saveSettingsToStorage(settings);
-  if ($('cpRate')) $('cpRate').value = (7 * settings.rate).toFixed(2);
   renderAll();
   alert(`Réglages enregistrés. Nouvelle base brute mensuelle (151,67 h) : ${money(151.67 * settings.rate)}.`);
 });
@@ -3864,7 +4481,6 @@ $('importFile').addEventListener('change', async (e) => {
       $('nightRate').value = settings.nightRate;
       $('gdRate').value = settings.gdRate;
       $('mealRate').value = settings.mealRate;
-      if ($('cpRate')) $('cpRate').value = (7 * Number(settings.rate)).toFixed(2);
     }
     items = await getAllItems();
     renderAll();
@@ -3882,9 +4498,11 @@ $('importFile').addEventListener('change', async (e) => {
 async function initApp() {
   userProfile = await loadUserProfile();
   applyRoleUI();
+  fillLeaveIdentityIfEmpty();
   accountTab('profile');
 
   settings = await loadSettings();
+  fillLeaveIdentityIfEmpty();
   items = await getAllItems();
   try {
     sharedPlannings = await getSharedPlannings();
@@ -3913,7 +4531,6 @@ async function initApp() {
   $('nightRate').value = settings.nightRate;
   $('gdRate').value = settings.gdRate;
   $('mealRate').value = settings.mealRate;
-  if ($('cpRate')) $('cpRate').value = (7 * Number(settings.rate)).toFixed(2);
   updateSettingsPreview();
 
   const today = isoDate();
@@ -3926,7 +4543,6 @@ async function initApp() {
   $('sDate').value = today;
   $('reportStart').value = mondayOf(today);
   $('reportEnd').value = plusDays(mondayOf(today), 6);
-  $('gdMonth').value = addMonths(ym, -1);
   $('salaryMonth').value = ym;
   $('cmpMonth').value = ym;
   $('payMonth').value = ym;
