@@ -22,7 +22,9 @@ const DEFAULT_SETTINGS = {
   annualTarget: 1607,
   annualPeriods: {},
   cibtpAllowances: {},
-  customTasks30: []
+  customTasks30: [],
+  leaveLastName: '',
+  leaveFirstName: ''
 };
 
 let currentUser = null;
@@ -454,6 +456,11 @@ let localPdfDbPromise = null;
 function openLocalPdfDB() {
   if (localPdfDbPromise) return localPdfDbPromise;
   localPdfDbPromise = new Promise((resolve, reject) => {
+    if (!window.indexedDB) {
+      localPdfDbPromise = null;
+      reject(new Error('IndexedDB indisponible'));
+      return;
+    }
     const req = indexedDB.open(PDF_DB_NAME, 1);
     req.onupgradeneeded = () => {
       if (!req.result.objectStoreNames.contains(PDF_STORE)) {

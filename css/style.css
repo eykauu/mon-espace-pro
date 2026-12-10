@@ -40,7 +40,6 @@ body {
 .mt-8 { margin-top: 8px; }
 .mt-12 { margin-top: 12px; }
 .mt-16 { margin-top: 16px; }
-.mt-20 { margin-top: 20px; }
 small, .muted { color: var(--muted); }
 .ui-icon { width: 20px; height: 20px; vertical-align: middle; flex-shrink: 0; }
 
@@ -124,7 +123,10 @@ button, .btn {
   border: 1px solid var(--border-strong);
   background: rgba(255, 255, 255, 0.045);
   color: var(--txt);
-  font: 600 14px/1.2 inherit;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.2;
   cursor: pointer;
   transition: background 0.16s, border-color 0.16s, transform 0.15s, color 0.16s;
 }
@@ -300,7 +302,6 @@ h3 { margin: 0 0 10px; font-size: 17px; font-weight: 700; letter-spacing: -0.015
   align-items: center;
   gap: 9px;
 }
-.panel-head h2 svg { color: var(--peach); }
 
 .result {
   padding: 15px 17px;
@@ -331,6 +332,18 @@ h3 { margin: 0 0 10px; font-size: 17px; font-weight: 700; letter-spacing: -0.015
   background: var(--peach-soft);
   border-color: rgba(240, 190, 149, 0.3);
   color: var(--peach);
+}
+.admin-inline-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  background: rgba(240, 190, 149, 0.16);
+  border: 1px solid rgba(240, 190, 149, 0.34);
+  color: var(--peach);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.1;
 }
 
 details { margin-block: 10px; }
@@ -747,9 +760,7 @@ details.drawer-box[open] > summary.drawer-summary > span:first-child::before {
 /* --- POINTAGES --- */
 .shift-picks { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 18px; }
 .shift-picks button { border-radius: 18px; padding: 16px 18px; flex-direction: column; align-items: flex-start; text-align: left; gap: 3px; }
-.shift-picks button small { font-weight: 400; font-size: 12.5px; }
 .shift-picks button.selected { background: linear-gradient(135deg, #f5cfa9 0%, #e8a271 100%); color: var(--peach-dark); border-color: transparent; }
-.shift-picks button.selected small { color: rgba(28, 20, 14, 0.78); }
 
 .pick28 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 8px; }
 .select31 {
@@ -873,7 +884,6 @@ footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: c
   .grid-4, .grid-5 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .salary24grid, .annual-box { grid-template-columns: 1fr; }
   .pay-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); border-radius: 20px; }
-  .pay-tabs.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 920px) {
   .layout { grid-template-columns: 1fr; padding: 14px; gap: 16px; }
@@ -886,7 +896,6 @@ footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: c
   .topbar { padding: 0 14px; }
   .brand-title { font-size: 15px; }
   .grid-4, .grid-5, .grid-2, .pick28, .shift-picks, .annual-meta, .details27 { grid-template-columns: 1fr; }
-  .pay-tabs { grid-template-columns: 1fr 1fr; }
   .cal-controls { width: 100%; justify-content: space-between; }
   .cal-cell { min-height: 68px; padding: 6px; }
   .cal-badge { font-size: 10px; padding: 2px 4px; }

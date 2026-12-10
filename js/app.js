@@ -21,6 +21,7 @@ let planZoomPct = 100;
 let currentPayId = null;
 let currentDocId = null;
 let planLoadSeq = 0;
+let docLoadSeq = 0;
 let weekOffset = 0;
 let annualOffset = 0;
 let cibtpYearOffset = 0;
@@ -33,16 +34,20 @@ let currentPdfPageUrl = null;
 let currentPlanPdfUrl = null;
 let currentPayPdfUrl = null;
 let leaveMailText = '';
+let sigDown = false;
+let sigInk = false;
 let draft30 = [];
 let activeClaimId = null;
 let cmpLoadSeq = 0;
 let weekSiteSeq = 0;
+let siteCodeAutoSeq = 0;
 const planSiteCache = new Map();
 const openArchiveFolders = new Set();
 
 const REPORT_OK_BADGE = '<span class="report-ok" title="Rapport journalier enregistré"><svg class="report-ok-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.5 2.3 2.3 4.7-5.1"/></svg>Rapport enregistré</span>';
 const NON_WORKED_TYPES = ['Congé', 'Congé payé', 'Congé sans solde', 'Absence non rémunérée'];
 const DEDUCTIBLE_TYPES = ['Absence non rémunérée', 'Congé sans solde', 'Congé payé', 'Congé'];
+const BUG_REPORT_EMAIL = 'maxime.degraeve@fs-signaling.fr';
 
 const $ = (id) => document.getElementById(id);
 const isAdmin = () => userProfile?.role === 'admin';
@@ -355,6 +360,10 @@ function renderChronoFolders(scopeKey, entries, getYm, renderItem, emptyHtml = '
    AUTHENTIFICATION, INSCRIPTION PAR INVITATION & RÔLES
    ========================================= */
 function clearSessionState() {
+  weekSiteSeq++;
+  cmpLoadSeq++;
+  siteCodeAutoSeq++;
+  docLoadSeq++;
   items = [];
   sharedPlannings = [];
   sharedDocs = [];
@@ -362,13 +371,39 @@ function clearSessionState() {
   userProfile = { uid: '', email: '', role: 'user' };
   settings = { ...DEFAULT_SETTINGS };
   isRegistering = false;
+  isPlanViewerCollapsed = false;
+  isReportAccessOpen = false;
   editingTimeId = null;
+  planZoomPct = 100;
+  weekOffset = 0;
+  annualOffset = 0;
+  cibtpYearOffset = 0;
+  calOffset = 0;
+  calWeekMode = false;
+  calWeekOffset = 0;
+  selectedCalDate = '';
   activeClaimId = null;
   leaveMailText = '';
+  sigDown = false;
+  sigInk = false;
   draft30 = [];
-  isReportAccessOpen = false;
   planSiteCache.clear();
   openArchiveFolders.clear();
+  setTimeEditMode(false);
+  if ($('tSiteCode')) {
+    $('tSiteCode').value = '';
+    delete $('tSiteCode').dataset.manualEdited;
+  }
+  if ($('leaveForm')) $('leaveForm').reset();
+  if ($('leaveLastName')) $('leaveLastName').value = '';
+  if ($('leaveFirstName')) $('leaveFirstName').value = '';
+  if ($('leavePreview')) $('leavePreview').replaceChildren();
+  if ($('bugReportForm')) $('bugReportForm').reset();
+  const sigEl = $('leaveSignature');
+  if (sigEl) {
+    const ctx = sigEl.getContext('2d');
+    if (ctx) ctx.clearRect(0, 0, sigEl.width, sigEl.height);
+  }
   if ($('reportAccessCard')) $('reportAccessCard').classList.add('hidden');
   if ($('toggleReportAccessBtn')) $('toggleReportAccessBtn').textContent = 'Afficher les accès voies';
   resetPlanViewer();
@@ -755,7 +790,7 @@ function getAbsenceHours(x) {
 
 function nightHours15(x) {
   if (NON_WORKED_TYPES.includes(x.type)) return 0;
-  const spans = ['Jour', 'Samedi', 'Dimanche / férié'].includes(x.type) && x.amStart
+  const spans = ['Jour', 'Samedi', 'Dimanche / férié'].includes(x.type) && (x.amStart || x.pmStart)
     ? [[x.amStart, x.amEnd], [x.pmStart, x.pmEnd]]
     : [[x.start, x.end]];
   let mins = 0;
@@ -771,8 +806,8 @@ function nightHours15(x) {
   return mins / 60;
 }
 
-function calcMonthHours(ym) {
-  const rows = items.filter((x) => x.kind === 'time' && monthOf(x.date) === ym);
+function calcMonthHours(ym, excludeId = null) {
+  const rows = items.filter((x) => x.kind === 'time' && x.id !== excludeId && monthOf(x.date) === ym);
   let workedHours = 0;
   let overtimeHours = 0;
   let nightHours = 0;
@@ -813,9 +848,9 @@ function calcMonthHours(ym) {
   };
 }
 
-function calcIndemnities(payMonth) {
+function calcIndemnities(payMonth, excludeId = null) {
   const prev = addMonths(payMonth, -1);
-  const t = items.filter((x) => x.kind === 'time' && monthOf(x.date) === prev && canHaveIndemnities(x));
+  const t = items.filter((x) => x.kind === 'time' && x.id !== excludeId && monthOf(x.date) === prev && canHaveIndemnities(x));
 
   let days = 0, meals = 0;
   const byDate = new Map();
@@ -838,37 +873,30 @@ function calcIndemnities(payMonth) {
   };
 }
 
-function calcPay(payMonth) {
+function calcPay(payMonth, excludeId = null) {
   const prev = addMonths(payMonth, -1);
-  const tPrev = items.filter((x) => x.kind === 'time' && monthOf(x.date) === prev);
-  const curHours = calcMonthHours(payMonth);
-  const prevHours = calcMonthHours(prev);
+  const tPrev = items.filter((x) => x.kind === 'time' && x.id !== excludeId && monthOf(x.date) === prev);
+  const curHours = calcMonthHours(payMonth, excludeId);
   const rate = Number(settings.rate) || 0;
 
   const baseFull = 151.67 * rate;
   const absenceDeduction = curHours.absenceHours * rate;
-  const unpaidDeduction = curHours.unpaidHours * rate;
-  const paidLeaveDeduction = curHours.paidLeaveHours * rate;
   const base = Math.max(0, baseFull - absenceDeduction);
   const night = curHours.nightHours * rate * ((Number(settings.nightRate) || 0) / 100);
   const routeH = tPrev.reduce((n, x) => n + (Number(x.routeHours) || 0), 0);
-  const ind = calcIndemnities(payMonth);
+  const ind = calcIndemnities(payMonth, excludeId);
 
   return {
     prev,
     h: curHours.workedHours,
     curHours,
-    prevHours,
     baseFull,
     absenceHours: curHours.absenceHours,
     unpaidHours: curHours.unpaidHours,
     paidLeaveHours: curHours.paidLeaveHours,
     absenceDeduction,
-    unpaidDeduction,
-    paidLeaveDeduction,
     base,
     night,
-    routeH,
     potentialRoute: routeH * rate * 0.5,
     ind,
     gdTotal: ind.gd + ind.meal,
@@ -968,10 +996,8 @@ function renderAnnual() {
   $('annualDate').value = a.date ?? '';
 
   const weeks = {};
-  items.filter((x) => x.kind === 'time' && !isDeductibleAbsence(x)).forEach((x) => {
-    const d = new Date(`${x.date}T12:00:00Z`);
-    d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
-    const k = d.toISOString().slice(0, 10);
+  items.filter((x) => x.kind === 'time' && x.date && !isDeductibleAbsence(x)).forEach((x) => {
+    const k = mondayOf(x.date);
     weeks[k] = (weeks[k] || 0) + (Number(x.hours) || 0);
   });
   const over = Object.entries(weeks).filter(([, wh]) => wh > 46).map(([k, wh]) => `${k} : ${hoursLabel(wh)}`);
@@ -1015,21 +1041,45 @@ function getUserNameTokensFromEmail() {
     .filter((t) => t.length >= 2);
 }
 
+function getSelectedWeekBounds() {
+  const base = new Date();
+  base.setHours(12, 0, 0, 0);
+  base.setDate(base.getDate() - ((base.getDay() + 6) % 7) + weekOffset * 7);
+  const days = Array.from({ length: 7 }, (_, i) => {
+    const d = new Date(base);
+    d.setDate(d.getDate() + i);
+    return d;
+  });
+  return {
+    days,
+    weekStartIso: isoDate(days[0]),
+    weekEndIso: isoDate(days[6])
+  };
+}
+
+function getPlanningForWeek(weekStartIso) {
+  if (!weekStartIso || !sharedPlannings.length) return null;
+  return sharedPlannings
+    .filter((p) => p.weekStart && mondayOf(p.weekStart) === weekStartIso)
+    .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))[0] || null;
+}
+
 function formatPlanningDaysShort(raw) {
-  const n = normalizeText(raw);
-  if (!n) return 'Lun–Ven';
-  if (n.includes('lundi') && n.includes('vendredi')) return 'Lun–Ven';
-  if (n.includes('lundi') && n.includes('mardi')) return 'Lun–Mar';
-  if (n.includes('mercredi') && n.includes('vendredi')) return 'Mer–Ven';
-  if (n.includes('mercredi') && n.includes('jeudi')) return 'Mer–Jeu';
-  return capitalizeFirst(String(raw || '').replace(/\s*-\s*/g, '–').replace(/\s+/g, ' ').trim());
+  const clean = String(raw || '').replace(/\s*[-–—]\s*/g, '–').replace(/\s+/g, ' ').trim();
+  return clean ? capitalizeFirst(clean) : '';
+}
+
+function getPlanSiteCacheKey(plan) {
+  const tokens = getUserNameTokensFromEmail();
+  if (!plan || !tokens.length) return '';
+  return `${plan.id}:${tokens.join('_')}:v5`;
 }
 
 async function resolveUserSiteFromPlanning(plan) {
   const tokens = getUserNameTokensFromEmail();
-  if (!plan || !tokens.length || typeof parseUserSitesFromPlanningFile !== 'function') return null;
+  const cacheKey = getPlanSiteCacheKey(plan);
+  if (!cacheKey || typeof parseUserSitesFromPlanningFile !== 'function') return null;
 
-  const cacheKey = `${plan.id}:${tokens.join('_')}:v3`;
   if (planSiteCache.has(cacheKey)) return planSiteCache.get(cacheKey);
 
   try {
@@ -1063,13 +1113,36 @@ async function resolveUserSiteFromPlanning(plan) {
   }
 }
 
+function renderWeekSiteDisplay(matches, wLabel, applyFallbackSites) {
+  if (!matches || !matches.length) {
+    applyFallbackSites(`${wLabel} (nom non trouvé sur le planning)`);
+    return;
+  }
+
+  const hasSplitDays = matches.some((m) => Boolean(m.daysShort));
+  const activeMatches = hasSplitDays ? matches : [matches[0]];
+  const uniqueLabels = [...new Set(activeMatches.map((m) => m.label))];
+
+  if (!hasSplitDays || uniqueLabels.length === 1) {
+    const m = activeMatches[0];
+    $('dashSite').textContent = m.label;
+    const meta = [
+      hasSplitDays ? m.daysShort : 'Semaine normale',
+      m.city && m.code3 ? `Chantier ${m.code3}` : '',
+      m.shift,
+      wLabel
+    ].filter(Boolean);
+    $('dashSiteNote').textContent = meta.join(' · ');
+  } else {
+    $('dashSite').textContent = uniqueLabels.join(' · ');
+    $('dashSiteNote').textContent = activeMatches
+      .map((m) => `${m.daysShort || 'Semaine'} : ${m.label}${m.shift ? ' (' + m.shift + ')' : ''}`)
+      .join(' · ');
+  }
+}
+
 function renderWeek() {
-  const base = new Date();
-  base.setHours(12, 0, 0, 0);
-  base.setDate(base.getDate() - ((base.getDay() + 6) % 7) + weekOffset * 7);
-  const days = Array.from({ length: 7 }, (_, i) => { const d = new Date(base); d.setDate(d.getDate() + i); return d; });
-  const weekStartIso = isoDate(days[0]);
-  const weekEndIso = isoDate(days[6]);
+  const { days, weekStartIso, weekEndIso } = getSelectedWeekBounds();
 
   const rangeLabel = `${days[0].toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })} – ${days[6].toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' })}`;
   $('activityWeek').textContent = rangeLabel;
@@ -1081,7 +1154,7 @@ function renderWeek() {
   const count = new Set(worked.filter((x) => Number(x.hours) > 0).map((x) => x.date)).size;
   const nights = new Set(worked.filter((x) => x.type === 'Nuit').map((x) => x.date)).size;
   const dayShifts = new Set(worked.filter((x) => x.type === 'Jour').map((x) => x.date)).size;
-  const fallbackSites = [...new Set(worked.map((x) => x.site).filter(Boolean))];
+  const fallbackSites = [...new Set(worked.map((x) => formatSiteDisplay(x)).filter((s) => s && s !== 'Chantier non précisé'))];
 
   const dMap = dailyNetMap(worked);
   const vals = [...dMap.values()];
@@ -1100,73 +1173,53 @@ function renderWeek() {
     $('dashSiteNote').textContent = fallbackSites.join(' · ') || notePrefix || 'Aucun planning publié pour cette semaine';
   };
 
-  const matchingPlans = sharedPlannings
-    .filter((p) => p.weekStart === weekStartIso)
-    .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
-  const plan = matchingPlans[0];
-
+  const plan = getPlanningForWeek(weekStartIso);
   if (!plan) {
     applyFallbackSites();
     return;
   }
 
-  const seq = ++weekSiteSeq;
   const wLabel = plan.weekLabel || getISOWeek(weekStartIso);
+  const cacheKey = getPlanSiteCacheKey(plan);
+  if (cacheKey && planSiteCache.has(cacheKey)) {
+    renderWeekSiteDisplay(planSiteCache.get(cacheKey), wLabel, applyFallbackSites);
+    return;
+  }
+
+  const seq = ++weekSiteSeq;
   $('dashSite').textContent = '…';
   $('dashSiteNote').textContent = `Lecture du ${wLabel}...`;
 
   resolveUserSiteFromPlanning(plan).then((matches) => {
     if (seq !== weekSiteSeq) return;
-    if (!matches || !matches.length) {
-      applyFallbackSites(`${wLabel} (nom non trouvé sur le planning)`);
-      return;
-    }
-
-    const uniqueLabels = [...new Set(matches.map((m) => m.label))];
-    if (uniqueLabels.length === 1) {
-      const m = matches[0];
-      $('dashSite').textContent = m.label;
-      const meta = [
-        m.daysShort || 'Lun–Ven',
-        m.city && m.code3 ? `Chantier ${m.code3}` : '',
-        m.shift,
-        wLabel
-      ].filter(Boolean);
-      $('dashSiteNote').textContent = meta.join(' · ');
-    } else if (uniqueLabels.length === 2) {
-      $('dashSite').textContent = uniqueLabels.join(' · ');
-      $('dashSiteNote').textContent = matches
-        .map((m) => `${m.daysShort || 'Lun–Ven'} : ${m.label}${m.shift ? ' (' + m.shift + ')' : ''}`)
-        .join(' · ');
-    } else {
-      $('dashSite').textContent = `${uniqueLabels.length} chantiers`;
-      $('dashSiteNote').textContent = uniqueLabels.join(' · ');
-    }
+    renderWeekSiteDisplay(matches, wLabel, applyFallbackSites);
   });
 }
 
-$('activityPrev').addEventListener('click', () => { weekOffset--; renderWeek(); });
-$('activityNext').addEventListener('click', () => { weekOffset++; renderWeek(); });
-$('activityToday').addEventListener('click', () => { weekOffset = 0; renderWeek(); });
+$('activityPrev').addEventListener('click', () => { weekOffset--; renderWeek(); syncPlanViewerToSelectedWeek(); });
+$('activityNext').addEventListener('click', () => { weekOffset++; renderWeek(); syncPlanViewerToSelectedWeek(); });
+$('activityToday').addEventListener('click', () => { weekOffset = 0; renderWeek(); syncPlanViewerToSelectedWeek(); });
 
 /* =========================================
    PLANNING COMMUN & AGENDA PERSONNALISÉ (UNIFIÉS SUR ACCUEIL)
    ========================================= */
 function applyPlanZoom() {
   if ($('planZoomResetBtn')) $('planZoomResetBtn').textContent = `${planZoomPct} %`;
-  if ($('planZoomOutBtn')) $('planZoomOutBtn').disabled = planZoomPct <= 75;
-  if ($('planZoomInBtn')) $('planZoomInBtn').disabled = planZoomPct >= 200;
+  if ($('planZoomOutBtn')) $('planZoomOutBtn').disabled = !currentPlanId || planZoomPct <= 75;
+  if ($('planZoomInBtn')) $('planZoomInBtn').disabled = !currentPlanId || planZoomPct >= 200;
   document.querySelectorAll('#planViewerContent .plan-page-canvas').forEach((canvas) => {
     canvas.style.width = `${planZoomPct}%`;
   });
 }
 
 window.setPlanZoom = (delta) => {
+  if (!currentPlanId) return;
   planZoomPct = Math.min(200, Math.max(75, planZoomPct + Number(delta || 0)));
   applyPlanZoom();
 };
 
 window.resetPlanZoom = () => {
+  if (!currentPlanId) return;
   planZoomPct = 100;
   applyPlanZoom();
 };
@@ -1288,6 +1341,37 @@ function resetPlanViewer() {
   }
 }
 
+function showEmptyPlanViewerForWeek(weekStartIso) {
+  planLoadSeq++;
+  currentPlanId = null;
+  if (currentPlanPdfUrl) {
+    URL.revokeObjectURL(currentPlanPdfUrl);
+    currentPlanPdfUrl = null;
+  }
+  const viewer = $('planViewer');
+  if (!viewer) return;
+  const wLabel = getISOWeek(weekStartIso) || 'Semaine sélectionnée';
+  if ($('planViewerKicker')) $('planViewerKicker').textContent = 'PLANNING DE LA SEMAINE';
+  if ($('planViewerTitle')) $('planViewerTitle').textContent = `${wLabel} — Aucun planning publié`;
+  if ($('planViewerContent')) {
+    $('planViewerContent').innerHTML = `<div class="empty">Aucun planning PDF publié pour la ${esc(wLabel)} (semaine du ${esc(formatDateSlash(weekStartIso))}).</div>`;
+  }
+  applyPlanZoom();
+  viewer.classList.remove('hidden');
+}
+
+function syncPlanViewerToSelectedWeek() {
+  const { weekStartIso } = getSelectedWeekBounds();
+  const plan = getPlanningForWeek(weekStartIso);
+  if (plan) {
+    if (currentPlanId !== plan.id || $('planViewer')?.classList.contains('hidden')) {
+      openPlanPdf(plan.id, { scroll: false, fromWeekNav: true });
+    }
+  } else {
+    showEmptyPlanViewerForWeek(weekStartIso);
+  }
+}
+
 window.toggleCollapsePlanViewer = (forceState) => {
   const viewer = $('planViewer');
   const content = $('planViewerContent');
@@ -1344,7 +1428,7 @@ $('planForm').addEventListener('submit', async (e) => {
   }
 
   try {
-    const weekStart = $('planWeek').value;
+    const weekStart = mondayOf($('planWeek').value);
     const weekLabel = getISOWeek(weekStart);
 
     const created = await publishSharedPlanning({
@@ -1357,6 +1441,7 @@ $('planForm').addEventListener('submit', async (e) => {
 
     sharedPlannings = await getSharedPlannings();
     planSiteCache.clear();
+    await syncExistingPointagesWithPlanning();
     e.target.reset();
     $('planWeek').value = plusDays(mondayOf(isoDate()), 7);
     updatePlanWeekNum();
@@ -1364,6 +1449,8 @@ $('planForm').addEventListener('submit', async (e) => {
     if ($('planImportCard')) $('planImportCard').open = false;
     renderPlanPdfs();
     renderWeek();
+    renderTimes();
+    await autofillSiteCodeFromPlanningIfNeeded(true);
     await openPlanPdf(created.id, { scroll: true });
   } catch (err) {
     console.error(err);
@@ -1378,12 +1465,15 @@ $('refreshPlansBtn').addEventListener('click', async () => {
   try {
     sharedPlannings = await getSharedPlannings();
     planSiteCache.clear();
+    await syncExistingPointagesWithPlanning();
     renderPlanPdfs();
     renderWeek();
-    const latest = getLatestUploadedPlanning();
-    if (latest && latest.id !== currentPlanId) {
-      await openPlanPdf(latest.id, { scroll: false });
-    } else if (!latest) {
+    renderTimes();
+    await autofillSiteCodeFromPlanningIfNeeded(false);
+    const targetPlan = getPlanningForWeek(getSelectedWeekBounds().weekStartIso) || getLatestUploadedPlanning();
+    if (targetPlan && targetPlan.id !== currentPlanId) {
+      await openPlanPdf(targetPlan.id, { scroll: false });
+    } else if (!targetPlan) {
       resetPlanViewer();
     }
   } catch (err) {
@@ -1434,7 +1524,7 @@ function enablePlanPan(wrap) {
 }
 
 window.openPlanPdf = async (id, options = {}) => {
-  const { scroll = true } = options;
+  const { scroll = true, fromWeekNav = false } = options;
   const plan = sharedPlannings.find((x) => x.id === id);
   if (!plan) return;
   const seq = ++planLoadSeq;
@@ -1443,14 +1533,18 @@ window.openPlanPdf = async (id, options = {}) => {
   currentPlanId = plan.id;
 
   if ($('planViewerKicker')) {
-    $('planViewerKicker').textContent = latest && latest.id === plan.id
-      ? 'DERNIER PLANNING PUBLIÉ'
-      : 'PLANNING CONSULTÉ';
+    $('planViewerKicker').textContent = fromWeekNav
+      ? 'PLANNING DE LA SEMAINE'
+      : latest && latest.id === plan.id
+        ? 'DERNIER PLANNING PUBLIÉ'
+        : 'PLANNING CONSULTÉ';
   }
   $('planViewerTitle').textContent = `${label} — ${plan.fileName || ''} (chargement...)`;
   $('planViewerContent').innerHTML = '<div class="empty">Chargement du planning en cours...</div>';
   $('planViewer').classList.remove('hidden');
-  toggleCollapsePlanViewer(false);
+  if (!fromWeekNav) {
+    toggleCollapsePlanViewer(false);
+  }
   if (scroll) {
     $('planViewer').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
@@ -1540,9 +1634,9 @@ window.deleteSharedPlan = async (id) => {
     planSiteCache.clear();
     renderPlanPdfs();
     renderWeek();
-    const latest = getLatestUploadedPlanning();
-    if (latest) {
-      await openPlanPdf(latest.id, { scroll: false });
+    const targetPlan = getPlanningForWeek(getSelectedWeekBounds().weekStartIso) || getLatestUploadedPlanning();
+    if (targetPlan) {
+      await openPlanPdf(targetPlan.id, { scroll: false });
     } else {
       resetPlanViewer();
     }
@@ -1583,6 +1677,7 @@ function renderPlanPdfs() {
 const AGENDA_CAT_LABELS = {
   jour: 'Chantier Jour',
   nuit: 'Chantier Nuit',
+  repos: 'Repos',
   conge: 'Congé / RTT',
   formation: 'Formation',
   perso: 'Personnel'
@@ -1787,9 +1882,16 @@ window.selectCalDay = (dateStr) => {
 
 window.pointSelectedCalDate = () => {
   const targetDate = selectedCalDate || $('agDate')?.value || isoDate();
+  editingTimeId = null;
+  setTimeEditMode(false);
   goToPage('times');
   $('tDate').value = targetDate;
+  if ($('tSiteCode')) {
+    $('tSiteCode').value = '';
+    delete $('tSiteCode').dataset.manualEdited;
+  }
   routeDefaults19();
+  autofillSiteCodeFromPlanningIfNeeded(true);
   syncPointage();
 };
 
@@ -1849,16 +1951,22 @@ $('agendaForm').addEventListener('submit', async (e) => {
 window.agendaToPointage = (id) => {
   const ev = items.find((x) => x.id === id && x.kind === 'agenda');
   if (!ev) return;
+  editingTimeId = null;
+  setTimeEditMode(false);
   goToPage('times');
   $('tDate').value = ev.date;
+  if ($('tSiteCode')) {
+    $('tSiteCode').value = '';
+    delete $('tSiteCode').dataset.manualEdited;
+  }
   const typeMap = { jour: 'Jour', nuit: 'Nuit', conge: 'Congé payé', formation: 'Jour', perso: 'Jour' };
   $('tType').value = typeMap[ev.cat] || 'Jour';
-  $('tSite').value = ev.site || ev.title;
   if ($('absHours')) {
     const isSat = new Date(`${ev.date}T12:00:00`).getDay() === 6;
     $('absHours').value = typeMap[ev.cat] === 'Congé payé' && isSat ? 0 : 7;
   }
   routeDefaults19();
+  autofillSiteCodeFromPlanningIfNeeded(true);
   if (ev.cat === 'nuit' && ev.start && ev.end) {
     $('tStart').value = ev.start;
     $('tEnd').value = ev.end;
@@ -1868,8 +1976,169 @@ window.agendaToPointage = (id) => {
 };
 
 /* =========================================
-   POINTAGES, ABSENCES, CONGÉS SANS SOLDE, CONGÉS PAYÉS & HISTORIQUE
+   N° CHANTIER (3 CHIFFRES) — PRÉ-REMPLISSAGE & SYNCHRO PLANNING
    ========================================= */
+function normalizeSiteCode3(val) {
+  return String(val ?? '').replace(/\D/g, '').slice(0, 3);
+}
+
+function extractExactCode3(val) {
+  const m = String(val ?? '').match(/(?:^|[^0-9])(\d{3})(?=$|[^0-9])/);
+  return m ? m[1] : '';
+}
+
+function formatSiteDisplay(x) {
+  const code3 = extractExactCode3(x?.siteCode) || extractExactCode3(x?.site);
+  const rawSite = String(x?.site || '').trim();
+  const isOnlyDigits = /^\d+$/.test(rawSite);
+  if (code3 && rawSite && !isOnlyDigits) {
+    return `#${code3} · ${rawSite}`;
+  }
+  if (code3) {
+    return `#${code3}`;
+  }
+  return rawSite || 'Chantier non précisé';
+}
+
+async function resolvePlanningMatchForDate(dateStr) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr || ''))) return null;
+  const weekStartIso = mondayOf(dateStr);
+  const plan = getPlanningForWeek(weekStartIso);
+  if (!plan) return null;
+  const matches = await resolveUserSiteFromPlanning(plan);
+  if (!matches || !matches.length) return null;
+
+  const jsDay = new Date(`${dateStr}T12:00:00`).getDay();
+  const targetIdx = jsDay === 0 ? 7 : jsDay;
+  const dayOrder = {
+    lun: 1, lundi: 1,
+    mar: 2, mardi: 2,
+    mer: 3, mercredi: 3,
+    jeu: 4, jeudi: 4,
+    ven: 5, vendredi: 5,
+    sam: 6, samedi: 6,
+    dim: 7, dimanche: 7
+  };
+  const shortNames = ['', 'lun', 'mar', 'mer', 'jeu', 'ven', 'sam', 'dim'];
+  const fullNames = ['', 'lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi', 'dimanche'];
+  const rangeRe = /(lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche|lun|mar|mer|jeu|ven|sam|dim)\s*(?:-|–|—|a|au)\s*(lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche|lun|mar|mer|jeu|ven|sam|dim)/g;
+  const singleRe = new RegExp(`\\b(?:${fullNames[targetIdx]}|${shortNames[targetIdx]})\\b`);
+
+  const dayMatch = matches.find((m) => {
+    const lbl = normalizeText(m.daysLabel || m.daysShort || '');
+    if (!lbl) return false;
+    for (const r of lbl.matchAll(rangeRe)) {
+      const a = dayOrder[r[1]] || 0;
+      const b = dayOrder[r[2]] || 0;
+      if (a > 0 && b > 0 && a <= targetIdx && targetIdx <= b) return true;
+    }
+    return singleRe.test(lbl);
+  });
+
+  return dayMatch || matches.find((m) => !m.daysLabel && !m.daysShort) || matches[0];
+}
+
+async function autofillSiteCodeFromPlanningIfNeeded(force = false) {
+  const codeInput = $('tSiteCode');
+  const dateVal = $('tDate')?.value;
+  if (!codeInput || !dateVal) return;
+  if (editingTimeId && !force) return;
+
+  const curType = $('tType')?.value || '';
+  if (curType === 'Congé payé' || curType === 'Congé sans solde' || curType === 'Congé') {
+    if (force || !codeInput.dataset.manualEdited) {
+      codeInput.value = '';
+    }
+    return;
+  }
+
+  const seq = ++siteCodeAutoSeq;
+  const match = await resolvePlanningMatchForDate(dateVal);
+  if (seq !== siteCodeAutoSeq) return;
+  if (!match) return;
+
+  const code3 = extractExactCode3(match.code3 || '');
+  if (code3 && (force || !codeInput.dataset.manualEdited || !codeInput.value.trim())) {
+    codeInput.value = code3;
+  }
+}
+
+async function syncExistingPointagesWithPlanning() {
+  const timeRows = items.filter((x) => x.kind === 'time' && !isPaidLeaveEntry(x) && !isUnpaidLeaveEntry(x));
+  if (!timeRows.length || !sharedPlannings.length) return;
+
+  let changed = false;
+  for (const row of timeRows) {
+    const existingCode = extractExactCode3(row.siteCode);
+    if (existingCode && String(row.site || '').trim()) continue;
+
+    const siteEmbeddedCode = extractExactCode3(row.site);
+    if (existingCode || siteEmbeddedCode) {
+      const resolvedCode = existingCode || siteEmbeddedCode;
+      if (resolvedCode !== (row.siteCode || '')) {
+        await updateItem(row.id, { siteCode: resolvedCode });
+        changed = true;
+      }
+      continue;
+    }
+
+    const match = await resolvePlanningMatchForDate(row.date);
+    if (!match) continue;
+
+    const planCode = extractExactCode3(match.code3);
+    const nextSite = String(row.site || match.label || match.city || '').trim();
+    if (planCode && (planCode !== (row.siteCode || '') || (nextSite && nextSite !== (row.site || '')))) {
+      await updateItem(row.id, {
+        siteCode: planCode,
+        ...(nextSite ? { site: nextSite } : {})
+      });
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    items = await getAllItems();
+  }
+}
+
+/* =========================================
+   POINTAGES, TRAJETS, ABSENCES, CONGÉS & HISTORIQUE
+   ========================================= */
+function setTimeEditMode(isEditing) {
+  if ($('timeFormTitle')) $('timeFormTitle').textContent = isEditing ? 'Modifier le pointage' : 'Nouveau pointage';
+  if ($('timeSubmitBtn')) $('timeSubmitBtn').textContent = isEditing ? '✓ Mettre à jour le pointage' : '✓ Enregistrer mon pointage';
+  if ($('cancelTimeEditBtn')) $('cancelTimeEditBtn').classList.toggle('hidden', !isEditing);
+}
+
+window.cancelTimeEdit = () => {
+  editingTimeId = null;
+  setTimeEditMode(false);
+  $('tStart').value = '';
+  $('tEnd').value = '';
+  $('amStart').value = '';
+  $('amEnd').value = '';
+  $('pmStart').value = '';
+  $('pmEnd').value = '';
+  if ($('tSiteCode')) {
+    $('tSiteCode').value = '';
+    delete $('tSiteCode').dataset.manualEdited;
+  }
+  if ($('tOvertime')) $('tOvertime').value = 0;
+  if ($('routeKind')) $('routeKind').value = 'unknown';
+  if ($('routeRole19')) $('routeRole19').value = 'Conducteur';
+  applyDefaultAbsenceHours();
+  routeDefaults19();
+  autofillSiteCodeFromPlanningIfNeeded(true);
+  syncPointage();
+};
+
+function tripDirectionLabel(mode) {
+  if (mode === 'out') return 'Aller chantier';
+  if (mode === 'back') return 'Retour domicile';
+  if (mode === 'other') return 'Autre';
+  return '';
+}
+
 function pointageData() {
   const type = $('tType').value;
   const paidLeave = type === 'Congé payé';
@@ -1880,16 +2149,25 @@ function pointageData() {
   const off = NON_WORKED_TYPES.includes(type);
   const allowFees = !off || unpaidAbsence;
   const amStart = $('amStart').value, amEnd = $('amEnd').value, pmStart = $('pmStart').value, pmEnd = $('pmEnd').value;
-  const start = day ? amStart : $('tStart').value;
-  const end = day ? pmEnd : $('tEnd').value;
+  const hasAm = Boolean(amStart || amEnd);
+  const hasPm = Boolean(pmStart || pmEnd);
+  const amOk = !hasAm || Boolean(amStart && amEnd && amStart < amEnd);
+  const pmOk = !hasPm || Boolean(pmStart && pmEnd && pmStart < pmEnd);
+  const dayValid = (hasAm || hasPm) && amOk && pmOk && (!(hasAm && hasPm) || amEnd <= pmStart);
+  const start = day ? (amStart || pmStart) : $('tStart').value;
+  const end = day ? (pmEnd || amEnd) : $('tEnd').value;
   const rawAbs = parseDecimal($('absHours')?.value, NaN);
   const absenceHours = absence ? (Number.isFinite(rawAbs) && rawAbs >= 0 ? rawAbs : 0) : 0;
   const valid = paidLeave
     ? (Number.isFinite(rawAbs) && rawAbs >= 0 && rawAbs <= 24)
     : absence
       ? (Number.isFinite(rawAbs) && rawAbs > 0 && rawAbs <= 24)
-      : (off || (day ? Boolean(amStart && amEnd && pmStart && pmEnd && amStart <= amEnd && amEnd <= pmStart && pmStart <= pmEnd) : Boolean(start && end)));
-  const hours = off ? 0 : (day ? calcDuration(amStart, amEnd) + calcDuration(pmStart, pmEnd) : calcDuration(start, end));
+      : (off || (day ? dayValid : Boolean(start && end)));
+  const hours = off
+    ? 0
+    : day
+      ? (amStart && amEnd ? calcDuration(amStart, amEnd) : 0) + (pmStart && pmEnd ? calcDuration(pmStart, pmEnd) : 0)
+      : calcDuration(start, end);
   const rawOvertime = off ? 0 : Math.max(0, parseDecimal($('tOvertime')?.value, 0));
   const overtimeHours = Math.min(hours, rawOvertime);
   const routeHours = off || $('tripMode201').value === 'none' ? 0 : (Number($('routeH').value) || 0) + (Number($('routeM').value) || 0) / 60;
@@ -1906,25 +2184,34 @@ function syncTripNightDate() {
     d.setDate(d.getDate() + 1);
   }
   $('tripDate201').value = isoDate(d);
-  $('tripDay29').textContent = dateFR($('tripDate201').value);
+  if ($('tripDay29')) $('tripDay29').textContent = dateFR($('tripDate201').value);
 }
 
 function tripMode201() {
   const mode = $('tripMode201').value;
   const active = mode !== 'none';
   $('tripFields201').classList.toggle('hidden', !active);
-  $('routeDirection19').value = mode === 'out' ? 'Aller chantier' : mode === 'back' ? 'Retour domicile' : mode === 'other' ? 'Autre' : '';
+
   if (!active) {
-    $('routeH').value = 0; $('routeM').value = 0;
-    $('routeFrom').value = ''; $('routeTo19').value = '';
+    $('routeH').value = 0;
+    $('routeM').value = 0;
+    if ($('routeFrom')) $('routeFrom').value = '';
+    if ($('routeTo19')) $('routeTo19').value = '';
+    if ($('routeActualH19')) $('routeActualH19').value = '';
+    if ($('routeActualM19')) $('routeActualM19').value = '';
+    if ($('routeCrew19')) $('routeCrew19').checked = false;
+    if ($('routeNote19')) $('routeNote19').value = '';
+    if ($('tripDetails201')) $('tripDetails201').open = false;
   } else {
     const d = new Date(`${$('tDate').value}T12:00:00`);
-    if (mode === 'back' && $('tType').value === 'Nuit' && $('tStart').value && $('tEnd').value && $('tEnd').value < $('tStart').value) d.setDate(d.getDate() + 1);
+    if (mode === 'back' && $('tType').value === 'Nuit' && $('tStart').value && $('tEnd').value && $('tEnd').value < $('tStart').value) {
+      d.setDate(d.getDate() + 1);
+    }
     $('tripDate201').value = isNaN(d) ? '' : isoDate(d);
-    $('routeFrom').value = mode === 'back' ? $('tSite').value : '';
-    $('routeTo19').value = mode === 'out' ? $('tSite').value : '';
+    if ($('tripDetails201')) $('tripDetails201').open = (mode === 'other');
   }
-  $('tripDay29').textContent = dateFR($('tripDate201').value);
+
+  if ($('tripDay29')) $('tripDay29').textContent = dateFR($('tripDate201').value);
   syncPointage();
 }
 
@@ -1951,8 +2238,9 @@ function live22() {
 
   const curMonth = monthOf(date || isoDate());
   const nextMonth = addMonths(curMonth, 1);
-  const pCur = calcPay(curMonth);
-  const pNext = calcPay(nextMonth);
+  const excludeId = editingTimeId || null;
+  const pCur = calcPay(curMonth, excludeId);
+  const pNext = calcPay(nextMonth, excludeId);
   const curBaseNet = pCur.gross * 0.75 + pCur.gdTotal;
   const nextBaseNet = pNext.gross * 0.75 + pNext.gdTotal;
 
@@ -1979,7 +2267,7 @@ function live22() {
       const gd = $('gd21').checked;
       const meal = $('meal21').checked;
       const fees = (gd ? Number(settings.gdRate) : 0) + (meal ? Number(settings.mealRate) : 0);
-      const same = items.filter((a) => a.kind === 'time' && a.date === date && canHaveIndemnities(a));
+      const same = items.filter((a) => a.kind === 'time' && a.id !== excludeId && a.date === date && canHaveIndemnities(a));
       const hasGD = same.some((a) => a.gd21), hasMeal = same.some((a) => a.meal21);
       const deltaFeesNext = (gd && !hasGD ? Number(settings.gdRate) : 0) + (meal && !hasMeal ? Number(settings.mealRate) : 0);
       const afterNext = nextBaseNet + deltaFeesNext;
@@ -2008,7 +2296,7 @@ function live22() {
     return;
   }
 
-  const night = x.off ? 0 : nightHours15({ ...x, amStart: x.day ? x.amStart : '' });
+  const night = x.off ? 0 : nightHours15({ ...x, amStart: x.day ? x.amStart : '', pmStart: x.day ? x.pmStart : '' });
   const bonus = night * rate * ((Number(settings.nightRate) || 0) / 100);
   const bonusNet = bonus * 0.75;
   const gd = x.allowFees && $('gd21').checked;
@@ -2016,7 +2304,7 @@ function live22() {
   const fees = (gd ? Number(settings.gdRate) : 0) + (meal ? Number(settings.mealRate) : 0);
   const extra = bonusNet + fees;
 
-  const same = items.filter((a) => a.kind === 'time' && a.date === date && canHaveIndemnities(a));
+  const same = items.filter((a) => a.kind === 'time' && a.id !== excludeId && a.date === date && canHaveIndemnities(a));
   const hasGD = same.some((a) => a.gd21), hasMeal = same.some((a) => a.meal21);
   const deltaFeesNext = (gd && !hasGD ? Number(settings.gdRate) : 0) + (meal && !hasMeal ? Number(settings.mealRate) : 0);
 
@@ -2060,6 +2348,7 @@ window.fillFridayShift = () => {
   $('meal21').checked = true;
   $('tripMode201').value = 'back';
   tripMode201();
+  autofillSiteCodeFromPlanningIfNeeded(false);
   syncPointage();
 };
 
@@ -2091,7 +2380,7 @@ function syncPointage() {
     ? (x.valid ? (x.absenceHours > 0 ? `− ${hoursLabel(x.absenceHours)}` : '0 h (samedi)') : '0 h')
     : (x.valid ? hoursLabel(x.hours) : '0 h');
   $('routePreview').textContent = money(x.routeHours * rate * 0.5);
-  $('tripDay29').textContent = dateFR($('tripDate201').value);
+  if ($('tripDay29')) $('tripDay29').textContent = dateFR($('tripDate201').value);
   document.querySelectorAll('[data-shift]').forEach((b) => b.classList.toggle('selected', b.dataset.shift === x.type));
   live22();
 }
@@ -2107,22 +2396,47 @@ function applyDefaultAbsenceHours() {
   }
 }
 
-document.querySelectorAll('[data-shift]').forEach((b) => b.addEventListener('click', () => { $('tType').value = b.dataset.shift; routeDefaults19(); }));
+if ($('tSiteCode')) {
+  $('tSiteCode').addEventListener('input', () => {
+    const cleaned = normalizeSiteCode3($('tSiteCode').value);
+    if ($('tSiteCode').value !== cleaned) $('tSiteCode').value = cleaned;
+    $('tSiteCode').dataset.manualEdited = cleaned ? '1' : '';
+  });
+}
+
+document.querySelectorAll('[data-shift]').forEach((b) => b.addEventListener('click', () => {
+  $('tType').value = b.dataset.shift;
+  if (!editingTimeId) routeDefaults19();
+  else syncPointage();
+  autofillSiteCodeFromPlanningIfNeeded(false);
+}));
 $('tripMode201').addEventListener('change', tripMode201);
 $('tDate').addEventListener('change', () => {
   if ($('tType').value === 'Congé payé') applyDefaultAbsenceHours();
-  routeDefaults19();
+  if (!editingTimeId) {
+    routeDefaults19();
+  } else {
+    syncTripNightDate();
+    syncPointage();
+  }
+  autofillSiteCodeFromPlanningIfNeeded(false);
 });
 $('tType').addEventListener('change', () => {
   applyDefaultAbsenceHours();
-  routeDefaults19();
+  if (!editingTimeId) {
+    routeDefaults19();
+  } else {
+    if (NON_WORKED_TYPES.includes($('tType').value)) {
+      $('tripMode201').value = 'none';
+      tripMode201();
+    } else {
+      syncPointage();
+    }
+  }
+  autofillSiteCodeFromPlanningIfNeeded(false);
 });
 $('tStart').addEventListener('change', syncTripNightDate);
 $('tEnd').addEventListener('change', syncTripNightDate);
-$('tSite').addEventListener('change', () => {
-  if ($('tripMode201').value === 'out') $('routeTo19').value = $('tSite').value;
-  if ($('tripMode201').value === 'back') $('routeFrom').value = $('tSite').value;
-});
 $('timeForm').addEventListener('input', syncPointage);
 $('timeForm').addEventListener('change', syncPointage);
 
@@ -2133,9 +2447,44 @@ $('timeForm').addEventListener('submit', async (e) => {
     alert(x.absence ? 'Indique un nombre d’heures valide (entre 0 et 24 h).' : 'Vérifie les horaires.');
     return;
   }
+  const siteCode3 = normalizeSiteCode3($('tSiteCode')?.value || '');
+  if (siteCode3 && siteCode3.length !== 3) {
+    alert('Le numéro de chantier doit contenir exactement 3 chiffres (ou être laissé vide).');
+    return;
+  }
+
   const btn = e.target.querySelector('button[type="submit"]');
   if (btn) btn.disabled = true;
   try {
+    const hasTrip = !x.off && $('tripMode201').value !== 'none';
+    const actualHStr = $('routeActualH19')?.value ?? '';
+    const actualMStr = $('routeActualM19')?.value ?? '';
+    const prevEntry = editingTimeId ? items.find((v) => v.id === editingTimeId && v.kind === 'time') : null;
+
+    let finalSiteCode = siteCode3;
+    let resolvedSiteName = '';
+
+    if (x.paidLeave || x.unpaidLeave) {
+      if (!finalSiteCode) {
+        resolvedSiteName = prevEntry?.site || (x.paidLeave ? 'Congés payés' : 'Congé sans solde');
+      }
+    } else {
+      const planMatch = await resolvePlanningMatchForDate($('tDate').value);
+      const planCode3 = extractExactCode3(planMatch?.code3);
+      const prevCode3 = extractExactCode3(prevEntry?.siteCode) || extractExactCode3(prevEntry?.site);
+      const planSiteName = String(planMatch?.label || planMatch?.city || '').trim();
+
+      if (finalSiteCode) {
+        if (planCode3 && finalSiteCode === planCode3 && planSiteName) {
+          resolvedSiteName = planSiteName;
+        } else if (prevEntry && prevCode3 && finalSiteCode === prevCode3) {
+          resolvedSiteName = String(prevEntry.site || '').trim();
+        }
+      } else {
+        resolvedSiteName = String(prevEntry?.site || planSiteName || '').trim();
+      }
+    }
+
     const payload = {
       kind: 'time',
       date: $('tDate').value,
@@ -2149,21 +2498,22 @@ $('timeForm').addEventListener('submit', async (e) => {
       hours: x.off ? 0 : x.hours,
       overtimeHours: x.off ? 0 : x.overtimeHours,
       absenceHours: x.absence ? x.absenceHours : 0,
-      site: $('tSite').value.trim(),
+      site: resolvedSiteName,
+      siteCode: finalSiteCode,
       gd21: x.allowFees && $('gd21').checked,
       meal21: x.allowFees && $('meal21').checked,
       routeHours: x.routeHours,
-      routeDate201: x.off || $('tripMode201').value === 'none' ? '' : ($('tripDate201').value || $('tDate').value),
-      routeKind: $('routeKind').value,
-      routeFrom: $('routeFrom').value.trim(),
-      routeTo19: $('routeTo19').value.trim(),
-      routeDirection19: $('routeDirection19').value,
-      routeActual19: $('routeActualH19').value === '' && $('routeActualM19').value === '' ? null : (Number($('routeActualH19').value) || 0) + (Number($('routeActualM19').value) || 0) / 60,
-      routeRole19: $('routeRole19').value,
-      routeVehicle19: $('routeVehicle19').value,
-      routeMaterial19: $('routeMaterial19').checked,
-      routeCrew19: $('routeCrew19').checked,
-      routeNote19: $('routeNote19').value.trim()
+      routeDate201: hasTrip ? ($('tripDate201').value || $('tDate').value) : '',
+      routeKind: hasTrip ? ($('routeKind')?.value || 'unknown') : 'unknown',
+      routeFrom: hasTrip ? ($('routeFrom')?.value.trim() || '') : '',
+      routeTo19: hasTrip ? ($('routeTo19')?.value.trim() || '') : '',
+      routeDirection19: x.off ? '' : tripDirectionLabel($('tripMode201').value),
+      routeActual19: !hasTrip || (actualHStr === '' && actualMStr === '')
+        ? null
+        : (Number(actualHStr) || 0) + (Number(actualMStr) || 0) / 60,
+      routeRole19: hasTrip ? ($('routeRole19')?.value || '') : '',
+      routeCrew19: hasTrip && Boolean($('routeCrew19')?.checked),
+      routeNote19: hasTrip ? ($('routeNote19')?.value.trim() || '') : ''
     };
     const wasEditing = Boolean(editingTimeId);
     if (editingTimeId) {
@@ -2173,17 +2523,23 @@ $('timeForm').addEventListener('submit', async (e) => {
       await saveItem(payload);
     }
     items = await getAllItems();
+    setTimeEditMode(false);
     $('tStart').value = '';
     $('tEnd').value = '';
     $('amStart').value = '';
     $('amEnd').value = '';
     $('pmStart').value = '';
     $('pmEnd').value = '';
+    if ($('tSiteCode')) {
+      $('tSiteCode').value = '';
+      delete $('tSiteCode').dataset.manualEdited;
+    }
     applyDefaultAbsenceHours();
     if ($('tOvertime')) $('tOvertime').value = 0;
-    $('routeH').value = 0; $('routeM').value = 0;
-    $('routeActualH19').value = ''; $('routeActualM19').value = '';
-    $('routeNote19').value = '';
+    if ($('routeKind')) $('routeKind').value = 'unknown';
+    if ($('routeRole19')) $('routeRole19').value = 'Conducteur';
+    routeDefaults19();
+    await autofillSiteCodeFromPlanningIfNeeded(true);
     renderAll();
     alert(
       wasEditing
@@ -2206,18 +2562,24 @@ window.editPointageInForm = (id) => {
   if (!x) return;
 
   editingTimeId = x.id;
+  setTimeEditMode(true);
   goToPage('times');
 
   $('tDate').value = x.date || isoDate();
   $('tType').value = x.type || 'Nuit';
-  $('tSite').value = x.site || '';
+  if ($('tSiteCode')) {
+    const code3 = extractExactCode3(x.siteCode) || extractExactCode3(x.site);
+    $('tSiteCode').value = code3;
+    $('tSiteCode').dataset.manualEdited = code3 ? '1' : '';
+  }
 
   const isDay = ['Jour', 'Samedi', 'Dimanche / férié'].includes(x.type);
   if (isDay) {
-    $('amStart').value = x.amStart || x.start || '';
-    $('amEnd').value = x.amEnd || '';
-    $('pmStart').value = x.pmStart || '';
-    $('pmEnd').value = x.pmEnd || x.end || '';
+    const hasSplit = Boolean(x.amStart || x.amEnd || x.pmStart || x.pmEnd);
+    $('amStart').value = hasSplit ? (x.amStart || '') : (x.start || '');
+    $('amEnd').value = hasSplit ? (x.amEnd || '') : (x.end || '');
+    $('pmStart').value = hasSplit ? (x.pmStart || '') : '';
+    $('pmEnd').value = hasSplit ? (x.pmEnd || '') : '';
     $('tStart').value = '';
     $('tEnd').value = '';
   } else {
@@ -2240,51 +2602,56 @@ window.editPointageInForm = (id) => {
   $('meal21').checked = Boolean(x.meal21);
 
   if (x.routeDirection19 || Number(x.routeHours) > 0) {
-    $('tripMode201').value = x.routeDirection19 === 'Aller chantier'
+    const mode = x.routeDirection19 === 'Aller chantier'
       ? 'out'
       : x.routeDirection19 === 'Retour domicile'
         ? 'back'
         : 'other';
+    $('tripMode201').value = mode;
     $('tripFields201').classList.remove('hidden');
     $('tripDate201').value = x.routeDate201 || x.date || '';
-    $('routeFrom').value = x.routeFrom || '';
-    $('routeTo19').value = x.routeTo19 || '';
+    if ($('routeFrom')) $('routeFrom').value = x.routeFrom || '';
+    if ($('routeTo19')) $('routeTo19').value = x.routeTo19 || '';
+
     const rMins = Math.round((Number(x.routeHours) || 0) * 60);
     $('routeH').value = Math.floor(rMins / 60);
     $('routeM').value = rMins % 60;
-    $('routeKind').value = x.routeKind || 'unknown';
-    $('routeDirection19').value = x.routeDirection19 || '';
-    $('routeRole19').value = x.routeRole19 || 'Conducteur';
-    $('routeVehicle19').value = x.routeVehicle19 || 'Entreprise attribué';
-    $('routeMaterial19').checked = x.routeMaterial19 !== false;
-    $('routeCrew19').checked = Boolean(x.routeCrew19);
-    $('routeNote19').value = x.routeNote19 || '';
+
+    if (x.routeActual19 != null && Number.isFinite(Number(x.routeActual19))) {
+      const aMins = Math.round(Number(x.routeActual19) * 60);
+      if ($('routeActualH19')) $('routeActualH19').value = Math.floor(aMins / 60);
+      if ($('routeActualM19')) $('routeActualM19').value = aMins % 60;
+    } else {
+      if ($('routeActualH19')) $('routeActualH19').value = '';
+      if ($('routeActualM19')) $('routeActualM19').value = '';
+    }
+
+    if ($('routeKind')) $('routeKind').value = x.routeKind || 'unknown';
+    if ($('routeRole19')) $('routeRole19').value = x.routeRole19 || 'Conducteur';
+    if ($('routeCrew19')) $('routeCrew19').checked = Boolean(x.routeCrew19);
+    if ($('routeNote19')) $('routeNote19').value = x.routeNote19 || '';
+
+    const hasDetails = mode === 'other'
+      || Boolean(x.routeFrom || x.routeTo19 || x.routeCrew19 || x.routeNote19)
+      || (x.routeActual19 != null)
+      || Boolean(x.routeKind && x.routeKind !== 'unknown');
+    if ($('tripDetails201')) $('tripDetails201').open = hasDetails;
   } else {
     $('tripMode201').value = 'none';
     $('tripFields201').classList.add('hidden');
+    $('routeH').value = 0;
+    $('routeM').value = 0;
+    if ($('routeFrom')) $('routeFrom').value = '';
+    if ($('routeTo19')) $('routeTo19').value = '';
+    if ($('routeActualH19')) $('routeActualH19').value = '';
+    if ($('routeActualM19')) $('routeActualM19').value = '';
+    if ($('routeCrew19')) $('routeCrew19').checked = false;
+    if ($('routeNote19')) $('routeNote19').value = '';
+    if ($('tripDetails201')) $('tripDetails201').open = false;
   }
 
   syncPointage();
   $('timeForm').scrollIntoView({ behavior: 'smooth', block: 'start' });
-};
-
-window.saveAbsenceEdit = async (id) => {
-  const entry = items.find((v) => v.id === id && v.kind === 'time');
-  const h = parseDecimal($('absH25_' + id)?.value, NaN);
-  const minH = isPaidLeaveEntry(entry) ? 0 : 0.25;
-  if (!Number.isFinite(h) || h < minH || h > 24) {
-    alert(`Indique un nombre d’heures valide (entre ${minH} et 24 h).`);
-    return;
-  }
-  const allowFees = isUnpaidAbsenceOnly(entry);
-  await updateItem(id, {
-    absenceHours: h,
-    gd21: allowFees && Boolean($('gd25_' + id)?.checked),
-    meal21: allowFees && Boolean($('meal25_' + id)?.checked),
-    note: ($('absNote25_' + id)?.value || '').trim()
-  });
-  items = await getAllItems();
-  renderAll();
 };
 
 function renderTimes() {
@@ -2319,7 +2686,10 @@ function renderTimes() {
                 <strong>${esc(dateFR(x.date))}</strong>
                 <small style="color:${subColor};">${titleLabel} · ${ah > 0 ? hoursLabel(ah) : 'Samedi ouvrable CIBTP'}${fees > 0 ? ` · Frais M+1 : ${money(fees)}` : ''}</small>
               </div>
-              <button type="button" title="Modifier" onclick="editPointageInForm('${esc(x.id)}')">✎</button>
+              <div class="actions" style="gap:6px;flex-wrap:nowrap;">
+                <button type="button" title="Modifier" aria-label="Modifier le pointage" onclick="editPointageInForm('${esc(x.id)}')">✎</button>
+                <button type="button" class="danger" title="Supprimer" aria-label="Supprimer le pointage" onclick="removeEntry('${esc(x.id)}')">✕</button>
+              </div>
             </div>
             <div class="details27">
               <div><small>Heures déduites</small><strong>${hoursLabel(ah)}</strong></div>
@@ -2329,17 +2699,6 @@ function renderTimes() {
               <div><small>Impact net employeur</small><strong style="color:${subColor};">− ${money(dedBrut * 0.75)}</strong></div>
             </div>
             ${x.note ? `<small style="display:block;">${esc(x.note)}</small>` : ''}
-            <div id="edit27_${esc(x.id)}" class="hidden editor27">
-              <div class="field" style="max-width:140px;"><label>Heures à déduire</label><input type="number" id="absH25_${esc(x.id)}" min="${paidLeave ? 0 : 0.25}" max="24" step="0.25" value="${ah}"></div>
-              <div class="field" style="min-width:180px;"><label>Observation</label><input id="absNote25_${esc(x.id)}" value="${esc(x.note || '')}" placeholder="Facultatif"></div>
-              ${isUnpaidAbsenceOnly(x) ? `
-                <label class="select31"><input type="checkbox" id="gd25_${esc(x.id)}" ${x.gd21 ? 'checked' : ''}>Grand déplacement</label>
-                <label class="select31"><input type="checkbox" id="meal25_${esc(x.id)}" ${x.meal21 ? 'checked' : ''}>Repas</label>
-              ` : ''}
-              <button type="button" class="primary" onclick="saveAbsenceEdit('${esc(x.id)}')">Enregistrer</button>
-              <button type="button" onclick="document.getElementById('edit27_${esc(x.id)}').classList.add('hidden')">Annuler</button>
-              <button type="button" class="danger" onclick="removeEntry('${esc(x.id)}')">Supprimer le pointage</button>
-            </div>
           </article>`;
       }
 
@@ -2355,9 +2714,12 @@ function renderTimes() {
             <span class="symbol27">${x.type === 'Nuit' ? '☾' : x.type === 'Jour' ? '☀' : '–'}</span>
             <div class="identity27">
               <strong>${esc(dateFR(x.date))}</strong>
-              <small>${esc(x.site || 'Chantier non précisé')} · ${esc(x.type)} · ${hoursLabel(Number(x.hours) || 0)}${ot > 0 ? ` (dont ${hoursLabel(ot)} supp.)` : ''}</small>
+              <small>${esc(formatSiteDisplay(x))} · ${esc(x.type)} · ${hoursLabel(Number(x.hours) || 0)}${ot > 0 ? ` (dont ${hoursLabel(ot)} supp.)` : ''}</small>
             </div>
-            <button type="button" title="Modifier" onclick="editPointageInForm('${esc(x.id)}')">✎</button>
+            <div class="actions" style="gap:6px;flex-wrap:nowrap;">
+              <button type="button" title="Modifier" aria-label="Modifier le pointage" onclick="editPointageInForm('${esc(x.id)}')">✎</button>
+              <button type="button" class="danger" title="Supprimer" aria-label="Supprimer le pointage" onclick="removeEntry('${esc(x.id)}')">✕</button>
+            </div>
           </div>
           <div class="details27">
             <div><small>Indemnités (M+1)</small><strong>${money(fees)}</strong><small>${x.gd21 && allowFees ? 'Grand déplacement ' : ''}${x.meal21 && allowFees ? 'Repas' : ''}${!fees ? 'Aucune' : ''}</small></div>
@@ -2365,14 +2727,10 @@ function renderTimes() {
             <div class="gain27"><small>Gain net estimé du jour</small><strong>${d && first ? money(d.net) : d ? 'Inclus dans le jour' : '—'}</strong></div>
           </div>
           ${x.note ? `<small style="display:block;margin-bottom:6px;">${esc(x.note)}</small>` : ''}
-          ${x.routeDirection19 ? `<small style="display:block;margin-bottom:8px;">${esc(x.routeDate201 || '')} · ${esc(x.routeFrom || '')} → ${esc(x.routeTo19 || '')} · ${esc(x.routeRole19 || '')}${x.routeMaterial19 ? ' · Matériel' : ''}${x.routeCrew19 ? ' · Collègues' : ''}</small>` : ''}
+          ${x.routeDirection19 ? `<small style="display:block;margin-bottom:8px;">${esc(x.routeDate201 || '')}${x.routeFrom || x.routeTo19 ? ` · ${esc(x.routeFrom || '')} → ${esc(x.routeTo19 || '')}` : ''}${x.routeActual19 != null ? ` · Réel : ${hoursLabel(x.routeActual19)}` : ''}${x.routeRole19 ? ` · ${esc(x.routeRole19)}` : ''}${x.routeCrew19 ? ' · Collègues' : ''}${x.routeNote19 ? ' · ' + esc(x.routeNote19) : ''}</small>` : ''}
           <div class="actions">
             <button type="button" onclick="openDaily29('${esc(x.id)}')">${x.report29 ? 'Modifier le rapport' : '＋ Ajouter mon rapport'}</button>
             ${x.report29 ? REPORT_OK_BADGE : ''}
-          </div>
-          <div id="edit27_${esc(x.id)}" class="hidden editor27">
-            <button type="button" onclick="document.getElementById('edit27_${esc(x.id)}').classList.add('hidden')">Annuler</button>
-            <button type="button" class="danger" onclick="removeEntry('${esc(x.id)}')">Supprimer le pointage</button>
           </div>
         </article>`;
     },
@@ -2423,7 +2781,7 @@ function ensurePayViewer() {
 
 window.openPayslipPdf = async (id) => {
   const slip = items.find((x) => x.id === id);
-  const file = await getLocalPdf(id);
+  const file = await getLocalPdf(id).catch(() => null);
   if (!file) {
     alert('Fichier PDF absent sur cet appareil. Ré-importe-le une fois pour le consulter directement.');
     return;
@@ -2574,9 +2932,15 @@ $('payImport').addEventListener('submit', async (e) => {
     } else {
       targetId = await saveItem(payload);
     }
-    await saveLocalPdf(targetId, f);
 
     const notes = [];
+    try {
+      await saveLocalPdf(targetId, f);
+    } catch (pdfErr) {
+      console.warn('Stockage local du bulletin indisponible :', pdfErr);
+      notes.push('aperçu local indisponible (stockage navigateur bloqué)');
+    }
+
     if (manualNetRaw === '') {
       if (parsed.net != null && Number.isFinite(parsed.net)) {
         notes.push(`Net payé détecté : ${money(parsed.net)}`);
@@ -2655,6 +3019,7 @@ function renderPayslips() {
    ANALYSE DE PAIE : EXTRACTION AUTO BULLETIN
    ========================================= */
 async function extractPdfLines(file) {
+  if (!window.pdfjsLib) throw new Error('Lecteur PDF indisponible.');
   const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
   const allLines = [];
   for (let p = 1; p <= pdf.numPages; p++) {
@@ -3290,14 +3655,10 @@ async function syncLinkedPaidLeaveEntries(leaveId, start, end, expanded) {
 
   const remainingTimes = items.filter((x) => x.kind === 'time' && x.cibtpId !== leaveId);
   const newEntries = [];
-  let skipped = 0;
 
   for (const d of expanded) {
     const clash = remainingTimes.find((x) => x.date === d.date && !isPaidLeaveEntry(x));
-    if (clash) {
-      skipped++;
-      continue;
-    }
+    if (clash) continue;
     const alreadyPaidLeave = remainingTimes.find((x) => x.date === d.date && isPaidLeaveEntry(x));
     if (alreadyPaidLeave) continue;
 
@@ -3316,6 +3677,7 @@ async function syncLinkedPaidLeaveEntries(leaveId, start, end, expanded) {
       overtimeHours: 0,
       absenceHours: d.hours,
       site: 'Congés payés CIBTP',
+      siteCode: '',
       note: `Congés payés (${formatDateSlash(start)} → ${formatDateSlash(end)})`,
       gd21: false,
       meal21: false,
@@ -3326,7 +3688,6 @@ async function syncLinkedPaidLeaveEntries(leaveId, start, end, expanded) {
   if (newEntries.length) {
     await importItemsBatch(newEntries);
   }
-  return { createdCount: newEntries.length, skipped };
 }
 
 function fillLeaveIdentityIfEmpty() {
@@ -3381,7 +3742,7 @@ function goToLeaveSheetAfterCibtp(start, end, days) {
     $('leaveDays').value = Number(days) || countBusinessDays(start, end, 'legal');
   }
 
-  if (typeof invalidateLeave === 'function') invalidateLeave();
+  invalidateLeave();
 
   const sigZone = $('leaveSignature') || $('leaveForm');
   if (sigZone) {
@@ -3602,6 +3963,7 @@ function renderCibtp() {
    BIBLE TECHNIQUE COMMUNE (ADMINS PUBLIENT, TOUS CONSULTENT)
    ========================================= */
 async function extractPdfText(file) {
+  if (!window.pdfjsLib) throw new Error('Lecteur PDF indisponible.');
   const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
   let fullText = '';
   for (let p = 1; p <= pdf.numPages; p++) {
@@ -3627,24 +3989,24 @@ $('docForm').addEventListener('submit', async (e) => {
     return;
   }
   const f = $('dFile').files[0];
-  if (f && f.size > 15 * 1024 * 1024) {
+  if (!f) {
+    alert('Sélectionne un fichier PDF à publier.');
+    return;
+  }
+  if (f.size > 15 * 1024 * 1024) {
     alert('Le fichier PDF dépasse 15 Mo. Compresse-le avant de le publier.');
     return;
   }
 
   $('addDocBtn').disabled = true;
-  let text = $('dText').value.trim();
+  let text = '';
   let pages = 0;
 
   try {
-    if (f) {
-      $('pdfStatus').textContent = `Analyse du PDF "${f.name}" en cours...`;
-      const extracted = await extractPdfText(f);
-      pages = extracted.pages || 0;
-      if (!text) text = extracted.text.slice(0, 400000);
-    } else if (text) {
-      text = fixPdfEncoding(text).slice(0, 400000);
-    }
+    $('pdfStatus').textContent = `Analyse du PDF "${f.name}" en cours...`;
+    const extracted = await extractPdfText(f);
+    pages = extracted.pages || 0;
+    text = extracted.text.slice(0, 400000);
 
     $('pdfStatus').textContent = 'Publication dans la bibliothèque commune...';
     await publishSharedDoc({
@@ -3654,7 +4016,7 @@ $('docForm').addEventListener('submit', async (e) => {
       keys: $('dKeys').value.trim(),
       text,
       pages,
-      file: f || null
+      file: f
     });
 
     sharedDocs = await getSharedDocs();
@@ -3737,10 +4099,19 @@ $('clearDocSearchBtn').addEventListener('click', () => {
 $('deleteAllDocsBtn').addEventListener('click', async () => {
   if (!isAdmin()) return;
   if (!sharedDocs.length || !confirm(`Supprimer les ${sharedDocs.length} document(s) de la bible technique pour toute l'équipe ?`)) return;
-  for (const doc of sharedDocs) await deleteSharedDoc(doc);
-  closeDocViewer();
-  sharedDocs = await getSharedDocs();
-  renderAll();
+  const btn = $('deleteAllDocsBtn');
+  btn.disabled = true;
+  try {
+    for (const doc of sharedDocs) await deleteSharedDoc(doc);
+    closeDocViewer();
+    sharedDocs = await getSharedDocs();
+    renderAll();
+  } catch (err) {
+    console.error(err);
+    alert(`Erreur lors de la suppression : ${err.message || err}`);
+  } finally {
+    btn.disabled = false;
+  }
 });
 
 window.deleteSharedDocEntry = async (docId) => {
@@ -3762,6 +4133,7 @@ window.deleteSharedDocEntry = async (docId) => {
 window.openSharedDocAtPage = async (docId, pageNum = 1) => {
   const doc = sharedDocs.find((x) => x.id === docId);
   if (!doc) return;
+  const seq = ++docLoadSeq;
   currentDocId = docId;
   $('docViewerTitle').textContent = `${doc.ref || doc.title || doc.fileName} — Chargement...`;
   $('docViewerHint').textContent = '';
@@ -3772,6 +4144,7 @@ window.openSharedDocAtPage = async (docId, pageNum = 1) => {
 
   try {
     const file = await getSharedDocFile(doc.id, doc.fileName || 'document.pdf');
+    if (seq !== docLoadSeq) return;
     if (!file) {
       $('docViewerContent').innerHTML = '<div class="empty">Fichier PDF introuvable sur le serveur.</div>';
       return;
@@ -3783,6 +4156,7 @@ window.openSharedDocAtPage = async (docId, pageNum = 1) => {
     $('docViewerHint').textContent = $('docSearch').value.trim() ? `Astuce : Ctrl + F dans le PDF pour surligner « ${$('docSearch').value.trim()} ».` : '';
     $('docViewerContent').innerHTML = `<iframe class="preview-pdf" src="${currentPdfPageUrl}"></iframe>`;
   } catch (err) {
+    if (seq !== docLoadSeq) return;
     console.error(err);
     $('docViewerContent').innerHTML = `<div class="empty">Erreur lors du chargement : ${esc(err.message || err)}</div>`;
   }
@@ -3806,7 +4180,9 @@ window.downloadSharedDoc = async (docId) => {
 
 window.openPdfAtPage = async (docId, pageNum = 1) => {
   const doc = items.find((x) => x.id === docId);
-  const file = await getLocalPdf(docId);
+  const seq = ++docLoadSeq;
+  const file = await getLocalPdf(docId).catch(() => null);
+  if (seq !== docLoadSeq) return;
   if (!file) { alert('Fichier PDF absent sur cet appareil. Ré-importe-le une fois pour activer l’ouverture directe.'); return; }
   currentDocId = docId;
   if (currentPdfUrl) URL.revokeObjectURL(currentPdfUrl);
@@ -3824,12 +4200,13 @@ window.openPdfAtPage = async (docId, pageNum = 1) => {
 
 window.exportLocalFile = async (docId) => {
   const doc = items.find((x) => x.id === docId);
-  const file = await getLocalPdf(docId);
+  const file = await getLocalPdf(docId).catch(() => null);
   if (!file) { alert('Fichier introuvable sur cet appareil.'); return; }
   downloadBlob(file.name || doc?.fileName || 'document', file);
 };
 
 function closeDocViewer() {
+  docLoadSeq++;
   currentDocId = null;
   if ($('docViewer')) $('docViewer').classList.add('hidden');
   if ($('docViewerContent')) $('docViewerContent').innerHTML = '';
@@ -3857,7 +4234,7 @@ function findBestMatch(doc, q, terms) {
     pos += anchor.length;
   }
 
-  const meta = normalizeText([doc.type, doc.ref, doc.title, doc.keys, doc.note, doc.fileName].join(' '));
+  const meta = normalizeText([doc.type, doc.ref, doc.title, doc.keys, doc.fileName].join(' '));
   if (terms.every((t) => meta.includes(t))) return { score: 1, index: 0, page: 1, inText: false };
   return null;
 }
@@ -3921,7 +4298,6 @@ $('docSearch').addEventListener('input', searchDocs);
    ADMINISTRATIF : CONGÉS FS SIGNALING (SVG A4 EXACT), SIGNATURE & DOCS
    ========================================= */
 const sigCanvas = $('leaveSignature'), sigCtx = sigCanvas.getContext('2d');
-let sigDown = false, sigInk = false;
 sigCtx.strokeStyle = '#172334';
 sigCtx.fillStyle = '#172334';
 sigCtx.lineWidth = 4;
@@ -4091,7 +4467,7 @@ $('adminDocForm').addEventListener('submit', async (e) => {
   if (btn) btn.disabled = true;
   try {
     const newId = await saveItem({ kind: 'admindoc', title: $('adminDocTitle').value.trim(), cat: $('adminDocCat').value, fileName: f.name, date: isoDate() });
-    await saveLocalPdf(newId, f);
+    await saveLocalPdf(newId, f).catch((err) => console.warn('Stockage local du document administratif indisponible :', err));
     items = await getAllItems();
     e.target.reset();
     renderAdminDocs();
@@ -4141,7 +4517,7 @@ window.loadReportAccess = () => {
   box.innerHTML = t.length
     ? t.map((x) => `
         <div class="result">
-          <b>${esc(x.date)} · ${esc(x.site || 'Chantier')}</b>
+          <b>${esc(x.date)} · ${esc(formatSiteDisplay(x))}</b>
           <div class="row mt-8">
             <div class="field"><label>Début accès</label><input type="time" id="raS_${esc(x.id)}" value="${esc(x.trackStart || '')}"></div>
             <div class="field"><label>Fin accès</label><input type="time" id="raE_${esc(x.id)}" value="${esc(x.trackEnd || '')}"></div>
@@ -4178,13 +4554,13 @@ function listDaily29() {
         if (isUnpaidAbsenceOnly(x)) {
           return `
             <div class="dailyLine29">
-              <span><b style="text-transform:capitalize;">${esc(dateFR(x.date))}</b><br><small style="color:var(--danger-txt);">${esc(x.site || 'Chantier')} · Absent (${hoursLabel(getAbsenceHours(x))}) · Inclus auto</small></span>
+              <span><b style="text-transform:capitalize;">${esc(dateFR(x.date))}</b><br><small style="color:var(--danger-txt);">${esc(formatSiteDisplay(x))} · Absent (${hoursLabel(getAbsenceHours(x))}) · Inclus auto</small></span>
               <span class="tag" style="background:var(--danger-bg);color:var(--danger-txt);">Absent</span>
             </div>`;
         }
         return `
           <div class="dailyLine29">
-            <span><b style="text-transform:capitalize;">${esc(dateFR(x.date))}</b><br><small class="muted">${esc(x.site || 'Chantier')} · ${esc(x.type)} · ${x.report29 ? REPORT_OK_BADGE : 'À compléter'}</small></span>
+            <span><b style="text-transform:capitalize;">${esc(dateFR(x.date))}</b><br><small class="muted">${esc(formatSiteDisplay(x))} · ${esc(x.type)} · ${x.report29 ? REPORT_OK_BADGE : 'À compléter'}</small></span>
             <button type="button" onclick="openDaily29('${esc(x.id)}')">${x.report29 ? 'Modifier' : 'Ajouter'}</button>
           </div>`;
       }).join('')
@@ -4260,7 +4636,7 @@ window.openDaily29 = (id) => {
   if (!draft30.length) draft30 = [{ scope: 'Guérite', ref: '', tasks: [], pct: null, note: '' }];
   $('dailyEditor29').innerHTML = `
     <div class="card" style="border-color:rgba(240,190,149,0.35);">
-      <h3 style="text-transform:capitalize;">${esc(dateFR(x.date))} · ${esc(x.site || 'Chantier')}</h3>
+      <h3 style="text-transform:capitalize;">${esc(dateFR(x.date))} · ${esc(formatSiteDisplay(x))}</h3>
       <div id="instList30"></div>
       <button type="button" onclick="add30()">＋ Ajouter une installation</button>
       <div class="row mt-16">
@@ -4302,30 +4678,32 @@ function build31() {
   const absentCount = new Set(t.filter((x) => isUnpaidAbsenceOnly(x)).map((x) => x.date)).size;
   const lines = [`Période : ${dateFR(a)} au ${dateFR(b)}`, `Jours travaillés : ${days}${absentCount ? ` · Absents : ${absentCount} j` : ''}`, '', '1. POINTAGES'];
   t.forEach((x) => {
+    const siteLbl = formatSiteDisplay(x);
     if (isUnpaidAbsenceOnly(x)) {
       const ah = getAbsenceHours(x);
-      lines.push(`${dateFR(x.date)} — ${x.site || 'Chantier'} — Absent (${hoursLabel(ah)})${x.note ? ' — ' + x.note : ''}`);
+      lines.push(`${dateFR(x.date)} — ${siteLbl} — Absent (${hoursLabel(ah)})${x.note ? ' — ' + x.note : ''}`);
       return;
     }
-    const slots = x.amStart ? [[x.amStart, x.amEnd], [x.pmStart, x.pmEnd]] : [[x.start, x.end]];
-    lines.push(`${dateFR(x.date)} — ${x.site || 'Chantier'} — ${x.type} | ${slots.filter((z) => z[0] && z[1]).map((z) => z.join('–')).join(' / ')} | Travail : ${hoursLabel(Number(x.hours) || 0)} | Route : ${hoursLabel(Number(x.routeHours) || 0)}`);
+    const slots = (x.amStart || x.pmStart) ? [[x.amStart, x.amEnd], [x.pmStart, x.pmEnd]] : [[x.start, x.end]];
+    lines.push(`${dateFR(x.date)} — ${siteLbl} — ${x.type} | ${slots.filter((z) => z[0] && z[1]).map((z) => z.join('–')).join(' / ')} | Travail : ${hoursLabel(Number(x.hours) || 0)} | Route : ${hoursLabel(Number(x.routeHours) || 0)}`);
   });
   lines.push(`Total travail : ${hoursLabel(t.filter((x) => !isUnpaidAbsenceOnly(x)).reduce((n, x) => n + (Number(x.hours) || 0), 0))}`, `Total route : ${hoursLabel(t.filter((x) => !isUnpaidAbsenceOnly(x)).reduce((n, x) => n + (Number(x.routeHours) || 0), 0))}`, '', '2. RAPPORTS D’INTERVENTION');
   const latest = new Map();
   t.filter((x) => isUnpaidAbsenceOnly(x) || Number(x.hours) > 0).forEach((x) => {
+    const siteLbl = formatSiteDisplay(x);
     if (isUnpaidAbsenceOnly(x)) {
-      lines.push('', `${dateFR(x.date)} — ${x.site || 'Chantier'} — Absent (${hoursLabel(getAbsenceHours(x))})`);
+      lines.push('', `${dateFR(x.date)} — ${siteLbl} — Absent (${hoursLabel(getAbsenceHours(x))})`);
       if (x.note) lines.push(`Observations : ${x.note}`);
       return;
     }
-    lines.push('', `${dateFR(x.date)} — ${x.site || 'Chantier'}`);
+    lines.push('', `${dateFR(x.date)} — ${siteLbl}`);
     const rs = installations30(x);
     if (!rs.length) lines.push('Rapport non renseigné.');
     rs.forEach((r) => {
       lines.push(`Installation : ${r.scope}${r.ref ? ' — ' + r.ref : ''}`, `Travaux : ${(r.tasks || []).join(', ') || 'Non renseignés'}`);
       if (r.pct != null) {
         lines.push(`Avancement global : ${r.pct} %`);
-        latest.set(`${x.site}|${r.scope}|${r.ref}`, { x, r });
+        latest.set(`${siteLbl}|${r.scope}|${r.ref}`, { siteLbl, x, r });
       }
       if (r.note) lines.push(`Observations : ${r.note}`);
     });
@@ -4333,7 +4711,7 @@ function build31() {
   });
   if (latest.size) {
     lines.push('', '3. DERNIERS AVANCEMENTS');
-    for (const { x, r } of latest.values()) lines.push(`${x.site || 'Chantier'} — ${r.scope} ${r.ref || ''} : ${r.pct} % (${x.date})`);
+    for (const { siteLbl, x, r } of latest.values()) lines.push(`${siteLbl} — ${r.scope} ${r.ref || ''} : ${r.pct} % (${x.date})`);
   }
   lines.push('', `Pièces à joindre : ${f.map((x) => `${x.date} — ${x.fileName || x.name}`).join('; ') || 'Aucune pièce enregistrée'}`);
 
@@ -4375,7 +4753,9 @@ $('siteForm').addEventListener('submit', async (e) => {
   try {
     const f = $('sFile').files[0];
     const newId = await saveItem({ kind: 'site', date: $('sDate').value, name: $('sName').value.trim(), type: $('sType').value, note: $('sNote').value.trim(), fileName: f ? f.name : '' });
-    if (f) await saveLocalPdf(newId, f);
+    if (f) {
+      await saveLocalPdf(newId, f).catch((err) => console.warn('Stockage local du fichier chantier indisponible :', err));
+    }
     items = await getAllItems();
     e.target.reset();
     $('sDate').value = isoDate();
@@ -4428,7 +4808,10 @@ window.removeEntry = async (id) => {
   if (!confirm('Supprimer cet élément ?')) return;
   await deleteItem(id);
   await deleteLocalPdf(id).catch(() => {});
-  if (editingTimeId === id) editingTimeId = null;
+  if (editingTimeId === id) {
+    editingTimeId = null;
+    setTimeEditMode(false);
+  }
   if (activeClaimId === id) activeClaimId = null;
   if (currentPayId === id) closePayViewer();
   if (currentDocId === id) closeDocViewer();
@@ -4473,8 +4856,11 @@ $('importFile').addEventListener('change', async (e) => {
   if (!f) return;
   try {
     const data = JSON.parse(await f.text());
+    if (!data || typeof data !== 'object' || (data.items !== undefined && !Array.isArray(data.items))) {
+      throw new Error('Format JSON invalide');
+    }
     await importItemsBatch(data.items || []);
-    if (data.settings) {
+    if (data.settings && typeof data.settings === 'object') {
       settings = { ...DEFAULT_SETTINGS, ...data.settings };
       await saveSettingsToStorage(settings);
       $('rate').value = settings.rate;
@@ -4483,6 +4869,7 @@ $('importFile').addEventListener('change', async (e) => {
       $('mealRate').value = settings.mealRate;
     }
     items = await getAllItems();
+    await syncExistingPointagesWithPlanning();
     renderAll();
     alert('Import terminé.');
   } catch {
@@ -4492,13 +4879,41 @@ $('importFile').addEventListener('change', async (e) => {
   }
 });
 
+if ($('bugReportForm')) {
+  $('bugReportForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const subject = $('bugSubject').value.trim();
+    const desc = $('bugDescription').value.trim();
+    if (!subject || !desc) return;
+
+    const reporterEmail = userProfile?.email || currentUser?.email || 'Inconnu';
+    const reporterName = [settings.leaveFirstName, settings.leaveLastName].filter(Boolean).join(' ').trim();
+    const reporterUid = userProfile?.uid || currentUser?.uid || '—';
+
+    const mailSubject = `[MON ESPACE PRO — Signalement de bug] ${subject}`;
+    const mailBody = [
+      'Signalement de bug envoyé depuis le site MON ESPACE PRO.',
+      '',
+      `Signalé par : ${reporterName ? `${reporterName} (${reporterEmail})` : reporterEmail}`,
+      `Identifiant (UID) : ${reporterUid}`,
+      `Date : ${new Date().toLocaleString('fr-FR')}`,
+      `URL : ${location.href}`,
+      '',
+      'Description du bug :',
+      desc
+    ].join('\n');
+
+    location.href = `mailto:${BUG_REPORT_EMAIL}?subject=${encodeURIComponent(mailSubject)}&body=${encodeURIComponent(mailBody)}`;
+    e.target.reset();
+  });
+}
+
 /* =========================================
    INITIALISATION
    ========================================= */
 async function initApp() {
   userProfile = await loadUserProfile();
   applyRoleUI();
-  fillLeaveIdentityIfEmpty();
   accountTab('profile');
 
   settings = await loadSettings();
@@ -4527,6 +4942,8 @@ async function initApp() {
     invites = [];
   }
 
+  await syncExistingPointagesWithPlanning();
+
   $('rate').value = settings.rate;
   $('nightRate').value = settings.nightRate;
   $('gdRate').value = settings.gdRate;
@@ -4547,14 +4964,16 @@ async function initApp() {
   $('cmpMonth').value = ym;
   $('payMonth').value = ym;
 
+  setTimeEditMode(false);
   routeDefaults19();
+  await autofillSiteCodeFromPlanningIfNeeded(true);
   planTab('company');
   payTab('forecast');
   renderAll();
 
-  const latestPlan = getLatestUploadedPlanning();
-  if (latestPlan) {
-    openPlanPdf(latestPlan.id, { scroll: false });
+  const initialPlan = getPlanningForWeek(getSelectedWeekBounds().weekStartIso) || getLatestUploadedPlanning();
+  if (initialPlan) {
+    openPlanPdf(initialPlan.id, { scroll: false });
   } else {
     resetPlanViewer();
   }
