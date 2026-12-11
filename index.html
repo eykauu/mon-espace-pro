@@ -3,7 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>MON ESPACE PRO — Éclipse</title>
+  <title>MON ESPACE PRO</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%231d140e'/%3E%3Cg fill='none' stroke='%23f0be95' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='4' y='3' width='16' height='14' rx='3'/%3E%3Cpath d='M4 11h16M8 17l-2 4m10-4 2 4M8.5 14h.01M15.5 14h.01'/%3E%3C/g%3E%3C/svg%3E">
   <link rel="stylesheet" href="css/style.css">
   <!-- Firebase -->
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js" defer></script>
@@ -39,11 +40,11 @@
         <form id="loginForm">
           <div class="field">
             <label for="loginEmail">Adresse e-mail</label>
-            <input type="email" id="loginEmail" required placeholder="ton.email@exemple.fr">
+            <input type="email" id="loginEmail" required autocomplete="email" placeholder="ton.email@exemple.fr">
           </div>
           <div class="field mt-12">
             <label for="loginPass">Mot de passe</label>
-            <input type="password" id="loginPass" required placeholder="••••••••">
+            <input type="password" id="loginPass" required autocomplete="current-password" placeholder="••••••••">
           </div>
           <p id="loginError" class="muted" style="color:var(--danger-txt);min-height:20px;margin:10px 0;"></p>
           <button type="submit" class="primary" style="width:100%;">Se connecter</button>
@@ -58,15 +59,15 @@
           </div>
           <div class="field mt-12">
             <label for="regEmail">Adresse e-mail</label>
-            <input type="email" id="regEmail" required placeholder="ton.email@exemple.fr">
+            <input type="email" id="regEmail" required autocomplete="email" placeholder="ton.email@exemple.fr">
           </div>
           <div class="field mt-12">
             <label for="regPass">Mot de passe (6 caractères min.)</label>
-            <input type="password" id="regPass" required minlength="6" placeholder="••••••••">
+            <input type="password" id="regPass" required minlength="6" autocomplete="new-password" placeholder="••••••••">
           </div>
           <div class="field mt-12">
             <label for="regPassConfirm">Confirmer le mot de passe</label>
-            <input type="password" id="regPassConfirm" required minlength="6" placeholder="••••••••">
+            <input type="password" id="regPassConfirm" required minlength="6" autocomplete="new-password" placeholder="••••••••">
           </div>
           <p id="registerError" class="muted" style="color:var(--danger-txt);min-height:20px;margin:10px 0;"></p>
           <button type="submit" id="registerBtn" class="primary" style="width:100%;">Créer mon compte</button>
@@ -1055,17 +1056,26 @@
           </div>
 
           <div class="card">
-            <h3>Signaler un bug</h3>
+            <h3>Signaler un bug ou une amélioration</h3>
             <form id="bugReportForm">
-              <div class="field">
-                <label for="bugSubject">Objet du bug</label>
-                <input type="text" id="bugSubject" required>
+              <div class="row">
+                <div class="field" style="max-width:220px;">
+                  <label for="bugType">Type</label>
+                  <select id="bugType">
+                    <option value="Bug">Bug</option>
+                    <option value="Amélioration">Amélioration</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="bugSubject">Objet</label>
+                  <input type="text" id="bugSubject" required>
+                </div>
               </div>
               <div class="field mt-12">
-                <label for="bugDescription">Description du bug</label>
+                <label for="bugDescription">Description</label>
                 <textarea id="bugDescription" rows="5" required></textarea>
               </div>
-              <button type="submit" class="primary mt-12">Envoyer le signalement</button>
+              <button type="submit" class="primary mt-12">Envoyer</button>
             </form>
           </div>
         </section>
@@ -1073,6 +1083,20 @@
     </div>
 
     <footer>MON ESPACE PRO • Les consignes officielles du chantier et les autorisations en vigueur restent prioritaires.</footer>
+  </div>
+
+  <!-- MODALE D'APERÇU LOCAL (DOCUMENTS ADMINISTRATIFS, ARF & PHOTOS CHANTIER) -->
+  <div id="localFileModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="localFileModalTitle">
+    <div class="modal-card">
+      <div class="panel-head" style="margin-bottom:12px;">
+        <h3 id="localFileModalTitle" style="margin:0;">Aperçu du document</h3>
+        <div class="actions">
+          <button type="button" id="openLocalModalTabBtn" class="primary">Ouvrir en grand ↗</button>
+          <button type="button" id="closeLocalModalBtn">Fermer</button>
+        </div>
+      </div>
+      <div id="localFileModalContent"></div>
+    </div>
   </div>
 
 </body>

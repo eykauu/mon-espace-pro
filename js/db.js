@@ -29,33 +29,42 @@ const DEFAULT_SETTINGS = {
 
 let currentUser = null;
 
+function requireCurrentUser() {
+  if (!currentUser || !currentUser.uid) {
+    throw new Error('Session expirée. Reconnecte-toi pour continuer.');
+  }
+  return currentUser;
+}
+
 /* =========================================
    PROFIL & RÔLES UTILISATEUR (users/{uid})
    ========================================= */
-function userProfileRef(uid = currentUser.uid) {
-  return firestore.collection('users').doc(uid);
+function userProfileRef(uid) {
+  const resolvedUid = uid || requireCurrentUser().uid;
+  return firestore.collection('users').doc(resolvedUid);
 }
 
 async function loadUserProfile() {
-  const ref = userProfileRef();
+  const user = requireCurrentUser();
+  const ref = userProfileRef(user.uid);
   const snap = await ref.get();
   if (snap.exists) {
     const data = snap.data();
     return {
-      uid: currentUser.uid,
-      email: currentUser.email || data.email || '',
+      uid: user.uid,
+      email: user.email || data.email || '',
       role: data.role || 'user',
       inviteCode: data.inviteCode || '',
       createdAt: data.createdAt || null
     };
   }
   const initialProfile = {
-    email: currentUser.email || '',
+    email: user.email || '',
     role: 'user',
     createdAt: new Date().toISOString()
   };
   await ref.set(initialProfile);
-  return { uid: currentUser.uid, ...initialProfile };
+  return { uid: user.uid, ...initialProfile };
 }
 
 async function createUserProfileWithInvite(uid, email, inviteCode) {
@@ -94,13 +103,14 @@ function generateInviteCode() {
 }
 
 async function createInvite(note = '') {
+  const user = requireCurrentUser();
   const code = generateInviteCode();
   const payload = {
     code,
     note: String(note || '').trim().slice(0, 80),
     used: false,
-    createdBy: currentUser.email || '',
-    createdByUid: currentUser.uid,
+    createdBy: user.email || '',
+    createdByUid: user.uid,
     createdAt: new Date().toISOString()
   };
   await invitesRef().doc(code).set(payload);
@@ -140,11 +150,11 @@ async function deleteInvite(code) {
    DONNÉES PRIVÉES UTILISATEUR
    ========================================= */
 function userItemsRef() {
-  return firestore.collection('users').doc(currentUser.uid).collection('items');
+  return firestore.collection('users').doc(requireCurrentUser().uid).collection('items');
 }
 
 function userSettingsRef() {
-  return firestore.collection('users').doc(currentUser.uid).collection('config').doc('settings');
+  return firestore.collection('users').doc(requireCurrentUser().uid).collection('config').doc('settings');
 }
 
 async function getAllItems() {
@@ -323,6 +333,7 @@ async function getSharedPlannings() {
 }
 
 async function publishSharedPlanning({ weekStart, weekLabel, fileName, pages, file }) {
+  const user = requireCurrentUser();
   const base64 = await fileToBase64(file);
   const chunks = [];
   for (let i = 0; i < base64.length; i += PDF_CHUNK_SIZE) {
@@ -336,14 +347,19 @@ async function publishSharedPlanning({ weekStart, weekLabel, fileName, pages, fi
     pages: Number(pages) || 0,
     size: Number(file.size) || 0,
     chunkCount: chunks.length,
-    publishedBy: currentUser.email || '',
-    publishedByUid: currentUser.uid,
+    publishedBy: user.email || '',
+    publishedByUid: user.uid,
     createdAt: new Date().toISOString()
   };
 
   const docRef = sharedPlanningsRef().doc();
-  await uploadPdfChunks(docRef, chunks);
-  await docRef.set(payload);
+  try {
+    await uploadPdfChunks(docRef, chunks);
+    await docRef.set(payload);
+  } catch (err) {
+    await deleteDocWithChunks(docRef).catch(() => {});
+    throw err;
+  }
 
   await saveLocalPdf(`shared_${docRef.id}`, file).catch(() => {});
   return { id: docRef.id, ...payload };
@@ -386,6 +402,7 @@ async function getSharedDocs() {
 }
 
 async function publishSharedDoc({ type, ref, title, keys, text, pages, file }) {
+  const user = requireCurrentUser();
   const chunks = [];
   if (file) {
     const base64 = await fileToBase64(file);
@@ -405,16 +422,21 @@ async function publishSharedDoc({ type, ref, title, keys, text, pages, file }) {
     size: file ? (Number(file.size) || 0) : 0,
     chunkCount: chunks.length,
     hasPdf: Boolean(file),
-    publishedBy: currentUser.email || '',
-    publishedByUid: currentUser.uid,
+    publishedBy: user.email || '',
+    publishedByUid: user.uid,
     createdAt: new Date().toISOString()
   };
 
   const docRef = sharedDocsRef().doc();
-  if (chunks.length) {
-    await uploadPdfChunks(docRef, chunks);
+  try {
+    if (chunks.length) {
+      await uploadPdfChunks(docRef, chunks);
+    }
+    await docRef.set(payload);
+  } catch (err) {
+    await deleteDocWithChunks(docRef).catch(() => {});
+    throw err;
   }
-  await docRef.set(payload);
 
   if (file) {
     await saveLocalPdf(`shared_doc_${docRef.id}`, file).catch(() => {});

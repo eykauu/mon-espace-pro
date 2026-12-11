@@ -486,6 +486,15 @@ details.drawer-box[open] > summary.drawer-summary > span:first-child::before {
 .week-nav { display: flex; align-items: center; gap: 6px; }
 .week-nav button { min-height: 38px; padding: 8px 14px; }
 .week-nav small { display: block; font-size: 11px; font-weight: 400; color: var(--muted); }
+#activityToday {
+  min-width: 235px;
+  justify-content: center;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+#activityWeek {
+  display: block;
+}
 
 .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-bottom: 18px; }
 .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-bottom: 18px; }
@@ -870,6 +879,90 @@ details.drawer-box[open] > summary.drawer-summary > span:first-child::before {
 .gauge30 { margin: 14px 0; }
 .bar30 { height: 8px; border-radius: 999px; background: rgba(255, 255, 255, 0.08); overflow: hidden; margin: 6px 0; }
 .bar30 i { display: block; height: 100%; background: linear-gradient(90deg, #d79769, #f5d2b0); border-radius: 999px; }
+
+/* --- DOSSIERS CHRONOLOGIQUES --- */
+.folder-box {
+  margin: 10px 0;
+  padding: 12px 14px;
+}
+.folder-box.nested {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  background: rgba(255, 255, 255, 0.02);
+}
+.folder-box.year {
+  margin: 12px 0;
+  border-color: rgba(240, 190, 149, 0.25);
+}
+.folder-box.future {
+  margin: 0 0 12px;
+  border-color: rgba(240, 190, 149, 0.32);
+  background: rgba(240, 190, 149, 0.04);
+}
+.folder-btn {
+  width: 100%;
+  min-height: 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  background: transparent;
+  border: 0;
+  border-radius: 10px;
+  padding: 0;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+  font-weight: 700;
+  transform: none;
+}
+.folder-btn:hover {
+  background: transparent;
+  border-color: transparent;
+  color: var(--peach);
+  transform: none;
+}
+.folder-btn.sub {
+  font-weight: 600;
+}
+.folder-meta {
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+/* --- MODALE APERÇU LOCAL --- */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(6, 9, 14, 0.8);
+  backdrop-filter: blur(10px);
+}
+.modal-card {
+  width: 100%;
+  max-width: 980px;
+  max-height: 92vh;
+  overflow: auto;
+  padding: 20px 22px;
+  border-radius: var(--radius-lg);
+  background: rgba(18, 23, 32, 0.97);
+  border: 1px solid rgba(240, 190, 149, 0.35);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6);
+}
+.modal-card .preview-pdf {
+  height: 74vh;
+}
+.modal-card img {
+  display: block;
+  max-width: 100%;
+  max-height: 74vh;
+  margin: 0 auto;
+  border-radius: 12px;
+}
 
 /* --- TABLEAUX & PDF --- */
 .tablewrap { overflow-x: auto; }

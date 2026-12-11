@@ -519,7 +519,8 @@ async function parseUserSitesFromPlanningFile(file, userTokens) {
   const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
   const results = [];
 
-  for (let p = 1; p <= pdf.numPages; p++) {
+  try {
+    for (let p = 1; p <= pdf.numPages; p++) {
     const page = await pdf.getPage(p);
     const viewport = page.getViewport({ scale: 1 });
     const content = await page.getTextContent();
@@ -715,6 +716,9 @@ async function parseUserSitesFromPlanningFile(file, userTokens) {
         });
       }
     }
+    }
+  } finally {
+    await pdf.destroy().catch(() => {});
   }
 
   if (!results.length) return null;

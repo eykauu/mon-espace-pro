@@ -13,6 +13,9 @@ let invites = [];
 let userProfile = { uid: '', email: '', role: 'user' };
 let settings = { ...DEFAULT_SETTINGS };
 let isRegistering = false;
+let isSavingTime = false;
+let isSavingClaim = false;
+let isSavingCibtp = false;
 let isPlanViewerCollapsed = false;
 let isReportAccessOpen = false;
 let currentPlanId = null;
@@ -20,8 +23,12 @@ let editingTimeId = null;
 let planZoomPct = 100;
 let currentPayId = null;
 let currentDocId = null;
+let currentLocalModalId = null;
 let planLoadSeq = 0;
 let docLoadSeq = 0;
+let payLoadSeq = 0;
+let localModalSeq = 0;
+let initAppSeq = 0;
 let weekOffset = 0;
 let annualOffset = 0;
 let cibtpYearOffset = 0;
@@ -33,6 +40,8 @@ let currentPdfUrl = null;
 let currentPdfPageUrl = null;
 let currentPlanPdfUrl = null;
 let currentPayPdfUrl = null;
+let currentLocalModalUrl = null;
+let currentLocalModalPageUrl = null;
 let leaveMailText = '';
 let sigDown = false;
 let sigInk = false;
@@ -46,7 +55,6 @@ const openArchiveFolders = new Set();
 
 const REPORT_OK_BADGE = '<span class="report-ok" title="Rapport journalier enregistré"><svg class="report-ok-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.5 2.3 2.3 4.7-5.1"/></svg>Rapport enregistré</span>';
 const NON_WORKED_TYPES = ['Congé', 'Congé payé', 'Congé sans solde', 'Absence non rémunérée'];
-const DEDUCTIBLE_TYPES = ['Absence non rémunérée', 'Congé sans solde', 'Congé payé', 'Congé'];
 const BUG_REPORT_EMAIL = 'maxime.degraeve@fs-signaling.fr';
 
 const $ = (id) => document.getElementById(id);
@@ -56,6 +64,14 @@ function esc(text) {
   return String(text ?? '').replace(/[&<>"']/g, (c) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
   }[c]));
+}
+
+function jsArg(val) {
+  return esc(JSON.stringify(String(val ?? '')));
+}
+
+function safeCmp(a, b) {
+  return String(a || '').localeCompare(String(b || ''));
 }
 
 function capitalizeFirst(str) {
@@ -281,16 +297,16 @@ function renderChronoFolders(scopeKey, entries, getYm, renderItem, emptyHtml = '
   }
 
   if (!yearOnlyForPastYears) {
-    const sortedMonths = [...curYearByMonth.keys()].sort((a, b) => b.localeCompare(a));
+    const sortedMonths = [...curYearByMonth.keys()].sort((a, b) => safeCmp(b, a));
     for (const ym of sortedMonths) {
       const list = curYearByMonth.get(ym);
       const fKey = `${scopeKey}:m:${ym}`;
       const isOpen = openArchiveFolders.has(fKey);
       html += `
-        <div class="result" style="margin:10px 0;padding:12px 14px;">
-          <button type="button" onclick="toggleArchiveFolder('${esc(fKey)}')" style="width:100%;display:flex;justify-content:space-between;align-items:center;gap:10px;background:transparent;border:0;padding:0;color:inherit;cursor:pointer;text-align:left;font-weight:700;">
+        <div class="result folder-box">
+          <button type="button" class="folder-btn" onclick="toggleArchiveFolder(${jsArg(fKey)})">
             <span>📁 ${esc(monthLabelFR(ym))}</span>
-            <span class="muted" style="font-size:12.5px;font-weight:500;">${list.length} élément(s) · ${isOpen ? '▾ Fermer' : '▸ Ouvrir'}</span>
+            <span class="muted folder-meta">${list.length} élément(s) · ${isOpen ? '▾ Fermer' : '▸ Ouvrir'}</span>
           </button>
           <div class="${isOpen ? 'mt-12' : 'hidden'}">
             ${list.map(renderItem).join('')}
@@ -298,10 +314,10 @@ function renderChronoFolders(scopeKey, entries, getYm, renderItem, emptyHtml = '
         </div>`;
     }
 
-    const sortedYears = [...pastYearByMonth.keys()].sort((a, b) => b.localeCompare(a));
+    const sortedYears = [...pastYearByMonth.keys()].sort((a, b) => safeCmp(b, a));
     for (const yr of sortedYears) {
       const mMap = pastYearByMonth.get(yr);
-      const yMonths = [...mMap.keys()].sort((a, b) => b.localeCompare(a));
+      const yMonths = [...mMap.keys()].sort((a, b) => safeCmp(b, a));
       const yCount = yMonths.reduce((acc, k) => acc + mMap.get(k).length, 0);
       const yKey = `${scopeKey}:y:${yr}`;
       const yOpen = openArchiveFolders.has(yKey);
@@ -311,10 +327,10 @@ function renderChronoFolders(scopeKey, entries, getYm, renderItem, emptyHtml = '
         const mKey = `${scopeKey}:ym:${ym}`;
         const mOpen = openArchiveFolders.has(mKey);
         return `
-          <div class="result" style="margin:8px 0 0;padding:10px 12px;background:rgba(255,255,255,0.02);">
-            <button type="button" onclick="toggleArchiveFolder('${esc(mKey)}')" style="width:100%;display:flex;justify-content:space-between;align-items:center;gap:10px;background:transparent;border:0;padding:0;color:inherit;cursor:pointer;text-align:left;font-weight:600;">
+          <div class="result folder-box nested">
+            <button type="button" class="folder-btn sub" onclick="toggleArchiveFolder(${jsArg(mKey)})">
               <span>📂 ${esc(monthOnlyLabelFR(ym))} ${esc(yr)}</span>
-              <span class="muted" style="font-size:12px;font-weight:500;">${list.length} élément(s) · ${mOpen ? '▾ Fermer' : '▸ Ouvrir'}</span>
+              <span class="muted folder-meta">${list.length} élément(s) · ${mOpen ? '▾ Fermer' : '▸ Ouvrir'}</span>
             </button>
             <div class="${mOpen ? 'mt-8' : 'hidden'}">
               ${list.map(renderItem).join('')}
@@ -323,8 +339,8 @@ function renderChronoFolders(scopeKey, entries, getYm, renderItem, emptyHtml = '
       }).join('');
 
       html += `
-        <div class="result" style="margin:12px 0;padding:12px 14px;border-color:rgba(240,190,149,0.25);">
-          <button type="button" onclick="toggleArchiveFolder('${esc(yKey)}')" style="width:100%;display:flex;justify-content:space-between;align-items:center;gap:10px;background:transparent;border:0;padding:0;color:inherit;cursor:pointer;text-align:left;font-weight:700;">
+        <div class="result folder-box year">
+          <button type="button" class="folder-btn" onclick="toggleArchiveFolder(${jsArg(yKey)})">
             <span>🗂️ Année ${esc(yr)}</span>
             <span class="tag peach">${yCount} élément(s) · ${yOpen ? '▾ Fermer' : '▸ Ouvrir'}</span>
           </button>
@@ -334,15 +350,15 @@ function renderChronoFolders(scopeKey, entries, getYm, renderItem, emptyHtml = '
         </div>`;
     }
   } else {
-    const sortedYears = [...pastYearDirect.keys()].sort((a, b) => b.localeCompare(a));
+    const sortedYears = [...pastYearDirect.keys()].sort((a, b) => safeCmp(b, a));
     for (const yr of sortedYears) {
       const list = pastYearDirect.get(yr);
       const yKey = `${scopeKey}:y:${yr}`;
       const yOpen = openArchiveFolders.has(yKey);
 
       html += `
-        <div class="result" style="margin:10px 0;padding:12px 14px;border-color:rgba(240,190,149,0.25);">
-          <button type="button" onclick="toggleArchiveFolder('${esc(yKey)}')" style="width:100%;display:flex;justify-content:space-between;align-items:center;gap:10px;background:transparent;border:0;padding:0;color:inherit;cursor:pointer;text-align:left;font-weight:700;">
+        <div class="result folder-box year">
+          <button type="button" class="folder-btn" onclick="toggleArchiveFolder(${jsArg(yKey)})">
             <span>🗂️ Année ${esc(yr)}</span>
             <span class="tag peach">${list.length} élément(s) · ${yOpen ? '▾ Fermer' : '▸ Ouvrir'}</span>
           </button>
@@ -356,14 +372,165 @@ function renderChronoFolders(scopeKey, entries, getYm, renderItem, emptyHtml = '
   return html || emptyHtml;
 }
 
+function renderTimesByWeekFolders(entries, renderItem, emptyHtml = '<div class="empty">Aucun pointage enregistré.</div>') {
+  if (!entries || !entries.length) return emptyHtml;
+
+  const today = isoDate();
+  const nowYm = today.slice(0, 7);
+  const curYear = nowYm.slice(0, 4);
+  const curWeekStart = mondayOf(today);
+  const curWeekEnd = plusDays(curWeekStart, 6);
+
+  const futureWeeks = new Map();
+  const currentWeekItems = [];
+  const curMonthPastWeeks = new Map();
+  const curYearByMonth = new Map();
+  const pastYearByMonth = new Map();
+
+  for (const entry of entries) {
+    const d = /^\d{4}-\d{2}-\d{2}$/.test(String(entry.date || '')) ? entry.date : today;
+    const ym = d.slice(0, 7);
+    const yr = ym.slice(0, 4);
+    const wkStart = mondayOf(d);
+
+    if (d > curWeekEnd) {
+      if (!futureWeeks.has(wkStart)) futureWeeks.set(wkStart, []);
+      futureWeeks.get(wkStart).push(entry);
+    } else if (d >= curWeekStart) {
+      currentWeekItems.push(entry);
+    } else if (ym >= nowYm) {
+      if (!curMonthPastWeeks.has(wkStart)) curMonthPastWeeks.set(wkStart, []);
+      curMonthPastWeeks.get(wkStart).push(entry);
+    } else if (yr === curYear) {
+      if (!curYearByMonth.has(ym)) curYearByMonth.set(ym, new Map());
+      const wMap = curYearByMonth.get(ym);
+      if (!wMap.has(wkStart)) wMap.set(wkStart, []);
+      wMap.get(wkStart).push(entry);
+    } else {
+      if (!pastYearByMonth.has(yr)) pastYearByMonth.set(yr, new Map());
+      const mMap = pastYearByMonth.get(yr);
+      if (!mMap.has(ym)) mMap.set(ym, new Map());
+      const wMap = mMap.get(ym);
+      if (!wMap.has(wkStart)) wMap.set(wkStart, []);
+      wMap.get(wkStart).push(entry);
+    }
+  }
+
+  const renderWeekGroup = (prefixKey, wMap, nested = false, ascending = false) => {
+    const sortedWeeks = [...wMap.keys()].sort((a, b) => (ascending ? safeCmp(a, b) : safeCmp(b, a)));
+    return sortedWeeks.map((wkStart) => {
+      const list = wMap.get(wkStart);
+      const wKey = `${prefixKey}:w:${wkStart}`;
+      const isOpen = openArchiveFolders.has(wKey);
+      const wLabel = getISOWeek(wkStart) || `Semaine du ${formatDateSlash(wkStart)}`;
+      return `
+        <div class="result folder-box${nested ? ' nested' : ''}">
+          <button type="button" class="folder-btn sub" onclick="toggleArchiveFolder(${jsArg(wKey)})">
+            <span>📅 ${esc(wLabel)} <small class="muted">(${esc(formatDateSlash(wkStart))})</small></span>
+            <span class="muted folder-meta">${list.length} pointage(s) · ${isOpen ? '▾ Fermer' : '▸ Ouvrir'}</span>
+          </button>
+          <div class="${isOpen ? 'mt-8' : 'hidden'}">
+            ${list.map(renderItem).join('')}
+          </div>
+        </div>`;
+    }).join('');
+  };
+
+  let html = '';
+
+  if (futureWeeks.size) {
+    const fCount = [...futureWeeks.values()].reduce((acc, list) => acc + list.length, 0);
+    const fKey = 'times:future';
+    const fOpen = openArchiveFolders.has(fKey);
+    html += `
+      <div class="result folder-box future">
+        <button type="button" class="folder-btn" onclick="toggleArchiveFolder(${jsArg(fKey)})">
+          <span>📆 Semaines à venir</span>
+          <span class="tag peach">${fCount} pointage(s) · ${fOpen ? '▾ Fermer' : '▸ Ouvrir'}</span>
+        </button>
+        <div class="${fOpen ? 'mt-8' : 'hidden'}">
+          ${renderWeekGroup('times:future', futureWeeks, true, true)}
+        </div>
+      </div>`;
+  }
+
+  if (currentWeekItems.length) {
+    html += currentWeekItems.map(renderItem).join('');
+  }
+
+  if (curMonthPastWeeks.size) {
+    html += renderWeekGroup('times:cur', curMonthPastWeeks, false);
+  }
+
+  const sortedMonths = [...curYearByMonth.keys()].sort((a, b) => safeCmp(b, a));
+  for (const ym of sortedMonths) {
+    const wMap = curYearByMonth.get(ym);
+    const mCount = [...wMap.values()].reduce((acc, list) => acc + list.length, 0);
+    const mKey = `times:m:${ym}`;
+    const isOpen = openArchiveFolders.has(mKey);
+    html += `
+      <div class="result folder-box">
+        <button type="button" class="folder-btn" onclick="toggleArchiveFolder(${jsArg(mKey)})">
+          <span>📁 ${esc(monthLabelFR(ym))}</span>
+          <span class="muted folder-meta">${mCount} pointage(s) · ${isOpen ? '▾ Fermer' : '▸ Ouvrir'}</span>
+        </button>
+        <div class="${isOpen ? 'mt-8' : 'hidden'}">
+          ${renderWeekGroup(`times:m:${ym}`, wMap, true)}
+        </div>
+      </div>`;
+  }
+
+  const sortedYears = [...pastYearByMonth.keys()].sort((a, b) => safeCmp(b, a));
+  for (const yr of sortedYears) {
+    const mMap = pastYearByMonth.get(yr);
+    const yMonths = [...mMap.keys()].sort((a, b) => safeCmp(b, a));
+    const yCount = yMonths.reduce((acc, ym) => acc + [...mMap.get(ym).values()].reduce((a, l) => a + l.length, 0), 0);
+    const yKey = `times:y:${yr}`;
+    const yOpen = openArchiveFolders.has(yKey);
+
+    const subHtml = yMonths.map((ym) => {
+      const wMap = mMap.get(ym);
+      const mCount = [...wMap.values()].reduce((acc, list) => acc + list.length, 0);
+      const mKey = `times:ym:${ym}`;
+      const mOpen = openArchiveFolders.has(mKey);
+      return `
+        <div class="result folder-box nested">
+          <button type="button" class="folder-btn sub" onclick="toggleArchiveFolder(${jsArg(mKey)})">
+            <span>📂 ${esc(monthOnlyLabelFR(ym))} ${esc(yr)}</span>
+            <span class="muted folder-meta">${mCount} pointage(s) · ${mOpen ? '▾ Fermer' : '▸ Ouvrir'}</span>
+          </button>
+          <div class="${mOpen ? 'mt-8' : 'hidden'}">
+            ${renderWeekGroup(`times:ym:${ym}`, wMap, true)}
+          </div>
+        </div>`;
+    }).join('');
+
+    html += `
+      <div class="result folder-box year">
+        <button type="button" class="folder-btn" onclick="toggleArchiveFolder(${jsArg(yKey)})">
+          <span>🗂️ Année ${esc(yr)}</span>
+          <span class="tag peach">${yCount} pointage(s) · ${yOpen ? '▾ Fermer' : '▸ Ouvrir'}</span>
+        </button>
+        <div class="${yOpen ? 'mt-8' : 'hidden'}">
+          ${subHtml}
+        </div>
+      </div>`;
+  }
+
+  return html || emptyHtml;
+}
+
 /* =========================================
    AUTHENTIFICATION, INSCRIPTION PAR INVITATION & RÔLES
    ========================================= */
 function clearSessionState() {
+  initAppSeq++;
   weekSiteSeq++;
   cmpLoadSeq++;
   siteCodeAutoSeq++;
   docLoadSeq++;
+  payLoadSeq++;
+  localModalSeq++;
   items = [];
   sharedPlannings = [];
   sharedDocs = [];
@@ -371,6 +538,9 @@ function clearSessionState() {
   userProfile = { uid: '', email: '', role: 'user' };
   settings = { ...DEFAULT_SETTINGS };
   isRegistering = false;
+  isSavingTime = false;
+  isSavingClaim = false;
+  isSavingCibtp = false;
   isPlanViewerCollapsed = false;
   isReportAccessOpen = false;
   editingTimeId = null;
@@ -406,9 +576,12 @@ function clearSessionState() {
   }
   if ($('reportAccessCard')) $('reportAccessCard').classList.add('hidden');
   if ($('toggleReportAccessBtn')) $('toggleReportAccessBtn').textContent = 'Afficher les accès voies';
+  if ($('cpEnd')) $('cpEnd').min = '';
+  if ($('leaveEnd')) $('leaveEnd').min = '';
   resetPlanViewer();
   closeDocViewer();
   closePayViewer();
+  closeLocalFileModal();
 }
 
 window.authTab = (tab) => {
@@ -434,11 +607,15 @@ checkUrlInvite();
 
 $('loginForm').addEventListener('submit', async (e) => {
   e.preventDefault();
+  const btn = e.target.querySelector('button[type="submit"]');
   $('loginError').textContent = '';
+  if (btn) btn.disabled = true;
   try {
     await auth.signInWithEmailAndPassword($('loginEmail').value.trim(), $('loginPass').value);
   } catch {
     $('loginError').textContent = 'E-mail ou mot de passe incorrect.';
+  } finally {
+    if (btn) btn.disabled = false;
   }
 });
 
@@ -707,9 +884,9 @@ function renderInvites() {
               <br><small class="muted">${usedInfo}</small>
             </div>
             <div class="actions">
-              ${!inv.used ? `<button type="button" class="primary" onclick="copyInviteLink('${esc(inv.code)}', this)">Copier le lien</button>` : ''}
-              ${!inv.used ? `<button type="button" onclick="copyInviteCode('${esc(inv.code)}', this)">Copier le code</button>` : ''}
-              <button type="button" class="danger" onclick="revokeInvite('${esc(inv.code)}')">${inv.used ? 'Supprimer' : 'Révoquer'}</button>
+              ${!inv.used ? `<button type="button" class="primary" onclick="copyInviteLink(${jsArg(inv.code)}, this)">Copier le lien</button>` : ''}
+              ${!inv.used ? `<button type="button" onclick="copyInviteCode(${jsArg(inv.code)}, this)">Copier le code</button>` : ''}
+              <button type="button" class="danger" onclick="revokeInvite(${jsArg(inv.code)})">${inv.used ? 'Supprimer' : 'Révoquer'}</button>
             </div>
           </div>`;
       }).join('')
@@ -719,6 +896,50 @@ function renderInvites() {
 /* =========================================
    NAVIGATION
    ========================================= */
+function renderPage(pageId) {
+  switch (pageId) {
+    case 'home':
+      renderWeek();
+      renderDashSalary();
+      renderAnnual();
+      renderPlanPdfs();
+      renderCalendar();
+      break;
+    case 'times':
+      renderTimes();
+      syncPointage();
+      break;
+    case 'salary':
+      renderSalary();
+      renderPayslips();
+      renderCibtp();
+      claimRender();
+      if ($('cmpMonth')?.value && !$('panel-compare')?.classList.contains('hidden')) {
+        cmpLoad();
+      }
+      break;
+    case 'docs':
+      renderDocs();
+      break;
+    case 'admin':
+      fillLeaveIdentityIfEmpty();
+      renderAdminDocs();
+      break;
+    case 'reports':
+      listDaily29();
+      renderSites();
+      break;
+    case 'account':
+      renderInvites();
+      break;
+    case 'settings':
+      updateSettingsPreview();
+      break;
+    default:
+      renderAll();
+  }
+}
+
 window.goToPage = (pageId) => {
   document.querySelectorAll('.page').forEach((sec) => sec.classList.add('hidden'));
   const target = $(pageId);
@@ -727,7 +948,7 @@ window.goToPage = (pageId) => {
     btn.classList.toggle('active', btn.dataset.page === pageId);
   });
   window.scrollTo({ top: 0, behavior: 'smooth' });
-  renderAll();
+  renderPage(pageId);
 };
 
 document.querySelectorAll('#nav button').forEach((b) => b.addEventListener('click', () => goToPage(b.dataset.page)));
@@ -759,6 +980,11 @@ function renderAll(skipCmp = false) {
 /* =========================================
    CALCULS PAIE & RÈGLES CONGÉS CIBTP
    ========================================= */
+function findTimeByDate(dateStr, excludeId = null) {
+  if (!dateStr) return null;
+  return items.find((v) => v.kind === 'time' && v.date === dateStr && v.id !== excludeId) || null;
+}
+
 function isPaidLeaveEntry(x) {
   return x?.type === 'Congé payé' || x?.type === 'Congé';
 }
@@ -772,7 +998,7 @@ function isUnpaidAbsenceOnly(x) {
 }
 
 function isDeductibleAbsence(x) {
-  return DEDUCTIBLE_TYPES.includes(x?.type) || Number(x?.absenceHours) > 0;
+  return NON_WORKED_TYPES.includes(x?.type) || Number(x?.absenceHours) > 0;
 }
 
 function canHaveIndemnities(x) {
@@ -883,7 +1109,7 @@ function calcPay(payMonth, excludeId = null) {
   const absenceDeduction = curHours.absenceHours * rate;
   const base = Math.max(0, baseFull - absenceDeduction);
   const night = curHours.nightHours * rate * ((Number(settings.nightRate) || 0) / 100);
-  const routeH = tPrev.reduce((n, x) => n + (Number(x.routeHours) || 0), 0);
+  const routeH = tPrev.reduce((n, x) => n + (isDeductibleAbsence(x) ? 0 : (Number(x.routeHours) || 0)), 0);
   const ind = calcIndemnities(payMonth, excludeId);
 
   return {
@@ -973,7 +1199,6 @@ function renderAnnual() {
     x.date >= start &&
     x.date <= end &&
     (!known || x.date > a.date) &&
-    !NON_WORKED_TYPES.includes(x.type) &&
     x.type !== 'Maladie' &&
     !isDeductibleAbsence(x)
   );
@@ -1000,7 +1225,7 @@ function renderAnnual() {
     const k = mondayOf(x.date);
     weeks[k] = (weeks[k] || 0) + (Number(x.hours) || 0);
   });
-  const over = Object.entries(weeks).filter(([, wh]) => wh > 46).map(([k, wh]) => `${k} : ${hoursLabel(wh)}`);
+  const over = Object.entries(weeks).filter(([, wh]) => wh > 46).map(([k, wh]) => `${formatDateSlash(k)} : ${hoursLabel(wh)}`);
   $('v15Limits').textContent = over.length ? `⚠️ Dépassement > 46 h : ${over.join(' ; ')}` : '✓ Aucun dépassement de 46 h dans les pointages saisis.';
 }
 
@@ -1026,6 +1251,9 @@ $('annualForm').addEventListener('submit', async (e) => {
     await saveSettingsToStorage(settings);
     renderAnnual();
     alert('Compteur annuel enregistré.');
+  } catch (err) {
+    console.error(err);
+    alert(`Erreur lors de l'enregistrement : ${err.message || err}`);
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -1135,21 +1363,40 @@ function renderWeekSiteDisplay(matches, wLabel, applyFallbackSites) {
     $('dashSiteNote').textContent = meta.join(' · ');
   } else {
     $('dashSite').textContent = uniqueLabels.join(' · ');
-    $('dashSiteNote').textContent = activeMatches
-      .map((m) => `${m.daysShort || 'Semaine'} : ${m.label}${m.shift ? ' (' + m.shift + ')' : ''}`)
-      .join(' · ');
+    const splitParts = activeMatches.map((m) => {
+      const siteTag = m.code3 ? `${m.label} · #${m.code3}` : m.label;
+      return `${m.daysShort || 'Semaine'} : ${siteTag}${m.shift ? ' (' + m.shift + ')' : ''}`;
+    });
+    if (wLabel) splitParts.push(wLabel);
+    $('dashSiteNote').textContent = splitParts.join(' · ');
   }
 }
 
 function renderWeek() {
-  const { days, weekStartIso, weekEndIso } = getSelectedWeekBounds();
+  const { weekStartIso, weekEndIso } = getSelectedWeekBounds();
 
-  const rangeLabel = `${days[0].toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })} – ${days[6].toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' })}`;
-  $('activityWeek').textContent = rangeLabel;
-  $('activityStatus').textContent = weekOffset === 0 ? 'Semaine actuelle' : 'Cliquer pour revenir à aujourd’hui';
+  const dStart = new Date(`${weekStartIso}T12:00:00`);
+  const dEnd = new Date(`${weekEndIso}T12:00:00`);
+  const sameMonth = dStart.getMonth() === dEnd.getMonth() && dStart.getFullYear() === dEnd.getFullYear();
+  const startStr = dStart.toLocaleDateString('fr-FR', {
+    day: 'numeric',
+    month: sameMonth ? undefined : 'short'
+  });
+  const endStr = dEnd.toLocaleDateString('fr-FR', {
+    day: 'numeric',
+    month: 'short'
+  });
+  const spanLabel = `${startStr}–${endStr}`;
+
+  $('activityWeek').innerHTML = `${esc(getISOWeek(weekStartIso))} <small style="font-size:11px;font-weight:500;color:var(--muted);">(${esc(spanLabel)})</small>`;
+  $('activityStatus').textContent = weekOffset === 0 ? 'Semaine actuelle' : 'Voir semaine actuelle';
 
   const t = items.filter((x) => x.kind === 'time' && x.date >= weekStartIso && x.date <= weekEndIso);
   const worked = t.filter((x) => !isDeductibleAbsence(x));
+  const absences = t
+    .filter((x) => isDeductibleAbsence(x) && getAbsenceHours(x) > 0)
+    .sort((a, b) => safeCmp(a.date, b.date));
+
   const totalH = worked.reduce((a, x) => a + (Number(x.hours) || 0), 0);
   const count = new Set(worked.filter((x) => Number(x.hours) > 0).map((x) => x.date)).size;
   const nights = new Set(worked.filter((x) => x.type === 'Nuit').map((x) => x.date)).size;
@@ -1162,7 +1409,23 @@ function renderWeek() {
   const mealCount = vals.filter((x) => x.meal).length;
 
   $('dashHours').textContent = hoursLabel(totalH);
-  $('lastHours').textContent = t.length ? 'Cumul de la semaine' : 'Aucun pointage';
+  if (absences.length) {
+    const byReason = new Map();
+    for (const x of absences) {
+      const reason = isPaidLeaveEntry(x)
+        ? 'Congé payé'
+        : isUnpaidLeaveEntry(x)
+          ? 'Congé sans solde'
+          : 'Absence non rémunérée';
+      byReason.set(reason, (byReason.get(reason) || 0) + getAbsenceHours(x));
+    }
+    const lostText = [...byReason.entries()]
+      .map(([reason, h]) => `−${hoursLabel(h)} · ${reason}`)
+      .join(' / ');
+    $('lastHours').innerHTML = `<span style="color:var(--danger-txt);">${esc(lostText)}</span>`;
+  } else {
+    $('lastHours').textContent = t.length ? 'Cumul de la semaine' : 'Aucun pointage';
+  }
   $('dashNightCount').textContent = `${count} jour${count > 1 ? 's' : ''}`;
   $('dashDayCount').textContent = `${dayShifts} de jour · ${nights} de nuit`;
   $('weekFees25').textContent = vals.length ? `${gdCount} GD · ${mealCount} repas · ${money(vals.reduce((n, x) => n + x.fees, 0))}` : '';
@@ -1418,13 +1681,16 @@ $('planForm').addEventListener('submit', async (e) => {
   $('planStatus').textContent = `Envoi de "${f.name}" sur Firestore en cours...`;
 
   let pages = 0;
+  let metaPdf = null;
   try {
     if (window.pdfjsLib) {
-      const pdf = await pdfjsLib.getDocument({ data: await f.arrayBuffer() }).promise;
-      pages = pdf.numPages || 0;
+      metaPdf = await pdfjsLib.getDocument({ data: await f.arrayBuffer() }).promise;
+      pages = metaPdf.numPages || 0;
     }
   } catch (pdfErr) {
     console.warn('Lecture du nombre de pages impossible :', pdfErr);
+  } finally {
+    if (metaPdf) await metaPdf.destroy().catch(() => {});
   }
 
   try {
@@ -1566,40 +1832,44 @@ window.openPlanPdf = async (id, options = {}) => {
     }
 
     const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
-    if (seq !== planLoadSeq) return;
-
-    const wrap = document.createElement('div');
-    wrap.className = 'plan-canvas-wrap';
-    enablePlanPan(wrap);
-
-    const containerWidth = Math.max(320, ($('planViewerContent')?.clientWidth || 800) - 8);
-    const scaleFactor = Math.min(3, Math.max(2, (window.devicePixelRatio || 1) * 1.5));
-
-    for (let p = 1; p <= pdf.numPages; p++) {
-      const page = await pdf.getPage(p);
-      if (seq !== planLoadSeq) return;
-      const baseViewport = page.getViewport({ scale: 1 });
-      const fitScale = (containerWidth / baseViewport.width) * scaleFactor;
-      const viewport = page.getViewport({ scale: fitScale });
-
-      const tempCanvas = document.createElement('canvas');
-      tempCanvas.width = Math.round(viewport.width);
-      tempCanvas.height = Math.round(viewport.height);
-
-      const ctx = tempCanvas.getContext('2d', { alpha: false });
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      await page.render({ canvasContext: ctx, viewport, intent: 'display' }).promise;
+    try {
       if (seq !== planLoadSeq) return;
 
-      const croppedCanvas = cropCanvasWhiteSpace(tempCanvas, 16);
-      croppedCanvas.className = 'plan-page-canvas';
-      wrap.appendChild(croppedCanvas);
+      const wrap = document.createElement('div');
+      wrap.className = 'plan-canvas-wrap';
+      enablePlanPan(wrap);
+
+      const containerWidth = Math.max(320, ($('planViewerContent')?.clientWidth || 800) - 8);
+      const scaleFactor = Math.min(3, Math.max(2, (window.devicePixelRatio || 1) * 1.5));
+
+      for (let p = 1; p <= pdf.numPages; p++) {
+        const page = await pdf.getPage(p);
+        if (seq !== planLoadSeq) return;
+        const baseViewport = page.getViewport({ scale: 1 });
+        const fitScale = (containerWidth / baseViewport.width) * scaleFactor;
+        const viewport = page.getViewport({ scale: fitScale });
+
+        const tempCanvas = document.createElement('canvas');
+        tempCanvas.width = Math.round(viewport.width);
+        tempCanvas.height = Math.round(viewport.height);
+
+        const ctx = tempCanvas.getContext('2d', { alpha: false });
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        await page.render({ canvasContext: ctx, viewport, intent: 'display' }).promise;
+        if (seq !== planLoadSeq) return;
+
+        const croppedCanvas = cropCanvasWhiteSpace(tempCanvas, 16);
+        croppedCanvas.className = 'plan-page-canvas';
+        wrap.appendChild(croppedCanvas);
+      }
+
+      $('planViewerTitle').textContent = `${label} — ${plan.fileName || ''}`;
+      $('planViewerContent').replaceChildren(wrap);
+      applyPlanZoom();
+    } finally {
+      await pdf.destroy().catch(() => {});
     }
-
-    $('planViewerTitle').textContent = `${label} — ${plan.fileName || ''}`;
-    $('planViewerContent').replaceChildren(wrap);
-    applyPlanZoom();
   } catch (err) {
     if (seq !== planLoadSeq) return;
     console.error(err);
@@ -1663,9 +1933,9 @@ function renderPlanPdfs() {
             <br><small class="muted">${esc(plan.fileName)}${plan.pages ? ' · ' + plan.pages + ' page(s)' : ''}${plan.publishedBy ? ' · Publié par ' + esc(plan.publishedBy) : ''}</small>
           </div>
           <div class="actions">
-            <button type="button" class="primary" onclick="openPlanPdf('${esc(plan.id)}')">Consulter</button>
-            <button type="button" onclick="downloadSharedPlan('${esc(plan.id)}')">Télécharger PDF</button>
-            ${admin ? `<button type="button" class="danger" onclick="deleteSharedPlan('${esc(plan.id)}')">Supprimer</button>` : ''}
+            <button type="button" class="primary" onclick="openPlanPdf(${jsArg(plan.id)})">Consulter</button>
+            <button type="button" onclick="downloadSharedPlan(${jsArg(plan.id)})">Télécharger PDF</button>
+            ${admin ? `<button type="button" class="danger" onclick="deleteSharedPlan(${jsArg(plan.id)})">Supprimer</button>` : ''}
           </div>
         </div>`;
     },
@@ -1853,7 +2123,7 @@ function renderCalendar() {
     `;
   }
 
-  const monthEvents = events.filter((e) => monthOf(e.date) === summaryYm).sort((a, b) => a.date.localeCompare(b.date));
+  const monthEvents = events.filter((e) => monthOf(e.date) === summaryYm).sort((a, b) => safeCmp(a.date, b.date));
   $('agendaList').innerHTML = monthEvents.length
     ? monthEvents.map((ev) => `
         <div class="result" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
@@ -1863,8 +2133,8 @@ function renderCalendar() {
             <br><small class="muted">${ev.start && ev.end ? `${esc(ev.start)}–${esc(ev.end)} · ` : ''}${esc(ev.site || '')}${ev.note ? ' · ' + esc(ev.note) : ''}</small>
           </div>
           <div class="actions">
-            <button type="button" onclick="agendaToPointage('${esc(ev.id)}')">→ Pointage</button>
-            <button type="button" class="danger" onclick="removeEntry('${esc(ev.id)}')">Supprimer</button>
+            <button type="button" onclick="agendaToPointage(${jsArg(ev.id)})">→ Pointage</button>
+            <button type="button" class="danger" onclick="removeEntry(${jsArg(ev.id)})">Supprimer</button>
           </div>
         </div>`).join('')
     : '<div class="empty">Aucun événement personnalisé sur ce mois.</div>';
@@ -1882,6 +2152,11 @@ window.selectCalDay = (dateStr) => {
 
 window.pointSelectedCalDate = () => {
   const targetDate = selectedCalDate || $('agDate')?.value || isoDate();
+  const existing = findTimeByDate(targetDate);
+  if (existing) {
+    editPointageInForm(existing.id);
+    return;
+  }
   editingTimeId = null;
   setTimeEditMode(false);
   goToPage('times');
@@ -1943,6 +2218,9 @@ $('agendaForm').addEventListener('submit', async (e) => {
     $('agDate').value = selectedCalDate;
     if ($('agendaDrawer')) $('agendaDrawer').open = false;
     renderCalendar();
+  } catch (err) {
+    console.error(err);
+    alert(`Erreur lors de l'ajout à l'agenda : ${err.message || err}`);
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -1951,6 +2229,11 @@ $('agendaForm').addEventListener('submit', async (e) => {
 window.agendaToPointage = (id) => {
   const ev = items.find((x) => x.id === id && x.kind === 'agenda');
   if (!ev) return;
+  const existing = findTimeByDate(ev.date);
+  if (existing) {
+    editPointageInForm(existing.id);
+    return;
+  }
   editingTimeId = null;
   setTimeEditMode(false);
   goToPage('times');
@@ -1987,17 +2270,21 @@ function extractExactCode3(val) {
   return m ? m[1] : '';
 }
 
-function formatSiteDisplay(x) {
+function formatSiteDisplay(x, preferReportRef = false) {
   const code3 = extractExactCode3(x?.siteCode) || extractExactCode3(x?.site);
+  const reportRefs = preferReportRef && x
+    ? [...new Set(installations30(x).map((r) => String(r?.ref || '').trim()).filter(Boolean))]
+    : [];
   const rawSite = String(x?.site || '').trim();
   const isOnlyDigits = /^\d+$/.test(rawSite);
-  if (code3 && rawSite && !isOnlyDigits) {
-    return `#${code3} · ${rawSite}`;
+  const label = reportRefs.join(' / ') || (!isOnlyDigits ? rawSite : '');
+  if (code3 && label) {
+    return `#${code3} · ${label}`;
   }
   if (code3) {
     return `#${code3}`;
   }
-  return rawSite || 'Chantier non précisé';
+  return label || 'Chantier non précisé';
 }
 
 async function resolvePlanningMatchForDate(dateStr) {
@@ -2055,11 +2342,14 @@ async function autofillSiteCodeFromPlanningIfNeeded(force = false) {
   const seq = ++siteCodeAutoSeq;
   const match = await resolvePlanningMatchForDate(dateVal);
   if (seq !== siteCodeAutoSeq) return;
-  if (!match) return;
 
-  const code3 = extractExactCode3(match.code3 || '');
-  if (code3 && (force || !codeInput.dataset.manualEdited || !codeInput.value.trim())) {
-    codeInput.value = code3;
+  const code3 = extractExactCode3(match?.code3 || '');
+  if (code3) {
+    if (force || !codeInput.dataset.manualEdited || !codeInput.value.trim()) {
+      codeInput.value = code3;
+    }
+  } else if (force || !codeInput.dataset.manualEdited) {
+    codeInput.value = '';
   }
 }
 
@@ -2110,9 +2400,13 @@ function setTimeEditMode(isEditing) {
   if ($('cancelTimeEditBtn')) $('cancelTimeEditBtn').classList.toggle('hidden', !isEditing);
 }
 
-window.cancelTimeEdit = () => {
+function resetTimeForm() {
   editingTimeId = null;
   setTimeEditMode(false);
+  $('tDate').value = isoDate();
+  if (NON_WORKED_TYPES.includes($('tType').value)) {
+    $('tType').value = 'Nuit';
+  }
   $('tStart').value = '';
   $('tEnd').value = '';
   $('amStart').value = '';
@@ -2128,8 +2422,12 @@ window.cancelTimeEdit = () => {
   if ($('routeRole19')) $('routeRole19').value = 'Conducteur';
   applyDefaultAbsenceHours();
   routeDefaults19();
-  autofillSiteCodeFromPlanningIfNeeded(true);
   syncPointage();
+}
+
+window.cancelTimeEdit = () => {
+  resetTimeForm();
+  autofillSiteCodeFromPlanningIfNeeded(true);
 };
 
 function tripDirectionLabel(mode) {
@@ -2171,16 +2469,17 @@ function pointageData() {
   const rawOvertime = off ? 0 : Math.max(0, parseDecimal($('tOvertime')?.value, 0));
   const overtimeHours = Math.min(hours, rawOvertime);
   const routeHours = off || $('tripMode201').value === 'none' ? 0 : (Number($('routeH').value) || 0) + (Number($('routeM').value) || 0) / 60;
-  return { type, paidLeave, unpaidLeave, unpaidAbsence, absence, allowFees, day, off, valid, hours, overtimeHours, start, end, amStart, amEnd, pmStart, pmEnd, routeHours };
+  return { type, paidLeave, unpaidLeave, unpaidAbsence, absence, absenceHours, allowFees, day, off, valid, hours, overtimeHours, start, end, amStart, amEnd, pmStart, pmEnd, routeHours };
 }
 
 function syncTripNightDate() {
-  if ($('tripMode201').value !== 'back' || $('tType').value !== 'Nuit') return;
+  const mode = $('tripMode201').value;
+  if (mode === 'none') return;
   const baseDate = $('tDate').value;
   if (!baseDate) return;
   const d = new Date(`${baseDate}T12:00:00`);
   if (isNaN(d)) return;
-  if ($('tStart').value && $('tEnd').value && $('tEnd').value < $('tStart').value) {
+  if (mode === 'back' && $('tType').value === 'Nuit' && $('tStart').value && $('tEnd').value && $('tEnd').value < $('tStart').value) {
     d.setDate(d.getDate() + 1);
   }
   $('tripDate201').value = isoDate(d);
@@ -2442,6 +2741,8 @@ $('timeForm').addEventListener('change', syncPointage);
 
 $('timeForm').addEventListener('submit', async (e) => {
   e.preventDefault();
+  if (isSavingTime) return;
+
   const x = pointageData();
   if (!x.valid || (!x.off && x.hours <= 0)) {
     alert(x.absence ? 'Indique un nombre d’heures valide (entre 0 et 24 h).' : 'Vérifie les horaires.');
@@ -2453,6 +2754,21 @@ $('timeForm').addEventListener('submit', async (e) => {
     return;
   }
 
+  const targetDate = $('tDate').value;
+  if (!targetDate) {
+    alert('Sélectionne une date.');
+    return;
+  }
+
+  const duplicate = findTimeByDate(targetDate, editingTimeId);
+  if (duplicate) {
+    if (confirm(`Un pointage existe déjà pour le ${formatDateSlash(targetDate)} (${duplicate.type}).\n\nCliquer sur « OK » pour ouvrir et modifier le pointage existant.`)) {
+      editPointageInForm(duplicate.id);
+    }
+    return;
+  }
+
+  isSavingTime = true;
   const btn = e.target.querySelector('button[type="submit"]');
   if (btn) btn.disabled = true;
   try {
@@ -2469,7 +2785,7 @@ $('timeForm').addEventListener('submit', async (e) => {
         resolvedSiteName = prevEntry?.site || (x.paidLeave ? 'Congés payés' : 'Congé sans solde');
       }
     } else {
-      const planMatch = await resolvePlanningMatchForDate($('tDate').value);
+      const planMatch = await resolvePlanningMatchForDate(targetDate);
       const planCode3 = extractExactCode3(planMatch?.code3);
       const prevCode3 = extractExactCode3(prevEntry?.siteCode) || extractExactCode3(prevEntry?.site);
       const planSiteName = String(planMatch?.label || planMatch?.city || '').trim();
@@ -2485,9 +2801,14 @@ $('timeForm').addEventListener('submit', async (e) => {
       }
     }
 
+    if (findTimeByDate(targetDate, editingTimeId)) {
+      alert(`Un pointage existe déjà pour le ${formatDateSlash(targetDate)}.`);
+      return;
+    }
+
     const payload = {
       kind: 'time',
-      date: $('tDate').value,
+      date: targetDate,
       type: x.type,
       start: x.off ? '' : x.start,
       end: x.off ? '' : x.end,
@@ -2503,7 +2824,7 @@ $('timeForm').addEventListener('submit', async (e) => {
       gd21: x.allowFees && $('gd21').checked,
       meal21: x.allowFees && $('meal21').checked,
       routeHours: x.routeHours,
-      routeDate201: hasTrip ? ($('tripDate201').value || $('tDate').value) : '',
+      routeDate201: hasTrip ? ($('tripDate201').value || targetDate) : '',
       routeKind: hasTrip ? ($('routeKind')?.value || 'unknown') : 'unknown',
       routeFrom: hasTrip ? ($('routeFrom')?.value.trim() || '') : '',
       routeTo19: hasTrip ? ($('routeTo19')?.value.trim() || '') : '',
@@ -2515,6 +2836,12 @@ $('timeForm').addEventListener('submit', async (e) => {
       routeCrew19: hasTrip && Boolean($('routeCrew19')?.checked),
       routeNote19: hasTrip ? ($('routeNote19')?.value.trim() || '') : ''
     };
+    if (prevEntry?.cibtpId && !x.paidLeave) {
+      payload.cibtpId = '';
+      if (String(prevEntry.note || '').startsWith('Congés payés (')) {
+        payload.note = '';
+      }
+    }
     const wasEditing = Boolean(editingTimeId);
     if (editingTimeId) {
       await updateItem(editingTimeId, payload);
@@ -2523,22 +2850,7 @@ $('timeForm').addEventListener('submit', async (e) => {
       await saveItem(payload);
     }
     items = await getAllItems();
-    setTimeEditMode(false);
-    $('tStart').value = '';
-    $('tEnd').value = '';
-    $('amStart').value = '';
-    $('amEnd').value = '';
-    $('pmStart').value = '';
-    $('pmEnd').value = '';
-    if ($('tSiteCode')) {
-      $('tSiteCode').value = '';
-      delete $('tSiteCode').dataset.manualEdited;
-    }
-    applyDefaultAbsenceHours();
-    if ($('tOvertime')) $('tOvertime').value = 0;
-    if ($('routeKind')) $('routeKind').value = 'unknown';
-    if ($('routeRole19')) $('routeRole19').value = 'Conducteur';
-    routeDefaults19();
+    resetTimeForm();
     await autofillSiteCodeFromPlanningIfNeeded(true);
     renderAll();
     alert(
@@ -2552,7 +2864,11 @@ $('timeForm').addEventListener('submit', async (e) => {
               ? 'Absence non rémunérée enregistrée.'
               : 'Pointage enregistré.'
     );
+  } catch (err) {
+    console.error(err);
+    alert(`Erreur lors de l'enregistrement du pointage : ${err.message || err}`);
   } finally {
+    isSavingTime = false;
     if (btn) btn.disabled = false;
   }
 });
@@ -2655,15 +2971,18 @@ window.editPointageInForm = (id) => {
 };
 
 function renderTimes() {
-  const rows = items.filter((x) => x.kind === 'time').sort((a, b) => b.date.localeCompare(a.date));
+  if ($('timesMonthTag')) {
+    $('timesMonthTag').textContent = capitalizeFirst(
+      new Date().toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' })
+    );
+  }
+  const rows = items.filter((x) => x.kind === 'time').sort((a, b) => safeCmp(b.date, a.date));
   const map = dailyNetMap(rows);
   const seen = new Set();
   const rate = Number(settings.rate) || 0;
 
-  $('timeRows').innerHTML = renderChronoFolders(
-    'times',
+  $('timeRows').innerHTML = renderTimesByWeekFolders(
     rows,
-    (x) => monthOf(x.date),
     (x) => {
       if (isDeductibleAbsence(x)) {
         const paidLeave = isPaidLeaveEntry(x);
@@ -2684,11 +3003,11 @@ function renderTimes() {
               <span class="symbol27" style="${iconStyle}">${paidLeave ? '☀' : '!'}</span>
               <div class="identity27">
                 <strong>${esc(dateFR(x.date))}</strong>
-                <small style="color:${subColor};">${titleLabel} · ${ah > 0 ? hoursLabel(ah) : 'Samedi ouvrable CIBTP'}${fees > 0 ? ` · Frais M+1 : ${money(fees)}` : ''}</small>
+                <small style="color:${subColor};">${titleLabel} · ${ah > 0 ? hoursLabel(ah) : 'Samedi ouvrable CIBTP'}${fees > 0 ? ` · Indemnité M+1 : ${money(fees)}` : ''}</small>
               </div>
               <div class="actions" style="gap:6px;flex-wrap:nowrap;">
-                <button type="button" title="Modifier" aria-label="Modifier le pointage" onclick="editPointageInForm('${esc(x.id)}')">✎</button>
-                <button type="button" class="danger" title="Supprimer" aria-label="Supprimer le pointage" onclick="removeEntry('${esc(x.id)}')">✕</button>
+                <button type="button" title="Modifier" aria-label="Modifier le pointage" onclick="editPointageInForm(${jsArg(x.id)})">✎</button>
+                <button type="button" class="danger" title="Supprimer" aria-label="Supprimer le pointage" onclick="removeEntry(${jsArg(x.id)})">✕</button>
               </div>
             </div>
             <div class="details27">
@@ -2714,11 +3033,11 @@ function renderTimes() {
             <span class="symbol27">${x.type === 'Nuit' ? '☾' : x.type === 'Jour' ? '☀' : '–'}</span>
             <div class="identity27">
               <strong>${esc(dateFR(x.date))}</strong>
-              <small>${esc(formatSiteDisplay(x))} · ${esc(x.type)} · ${hoursLabel(Number(x.hours) || 0)}${ot > 0 ? ` (dont ${hoursLabel(ot)} supp.)` : ''}</small>
+              <small>${esc(formatSiteDisplay(x, true))} · ${esc(x.type)} · ${hoursLabel(Number(x.hours) || 0)}${ot > 0 ? ` (dont ${hoursLabel(ot)} supp.)` : ''}</small>
             </div>
             <div class="actions" style="gap:6px;flex-wrap:nowrap;">
-              <button type="button" title="Modifier" aria-label="Modifier le pointage" onclick="editPointageInForm('${esc(x.id)}')">✎</button>
-              <button type="button" class="danger" title="Supprimer" aria-label="Supprimer le pointage" onclick="removeEntry('${esc(x.id)}')">✕</button>
+              <button type="button" title="Modifier" aria-label="Modifier le pointage" onclick="editPointageInForm(${jsArg(x.id)})">✎</button>
+              <button type="button" class="danger" title="Supprimer" aria-label="Supprimer le pointage" onclick="removeEntry(${jsArg(x.id)})">✕</button>
             </div>
           </div>
           <div class="details27">
@@ -2727,9 +3046,9 @@ function renderTimes() {
             <div class="gain27"><small>Gain net estimé du jour</small><strong>${d && first ? money(d.net) : d ? 'Inclus dans le jour' : '—'}</strong></div>
           </div>
           ${x.note ? `<small style="display:block;margin-bottom:6px;">${esc(x.note)}</small>` : ''}
-          ${x.routeDirection19 ? `<small style="display:block;margin-bottom:8px;">${esc(x.routeDate201 || '')}${x.routeFrom || x.routeTo19 ? ` · ${esc(x.routeFrom || '')} → ${esc(x.routeTo19 || '')}` : ''}${x.routeActual19 != null ? ` · Réel : ${hoursLabel(x.routeActual19)}` : ''}${x.routeRole19 ? ` · ${esc(x.routeRole19)}` : ''}${x.routeCrew19 ? ' · Collègues' : ''}${x.routeNote19 ? ' · ' + esc(x.routeNote19) : ''}</small>` : ''}
+          ${x.routeDirection19 ? `<small style="display:block;margin-bottom:8px;">${esc(formatDateSlash(x.routeDate201))}${x.routeFrom || x.routeTo19 ? ` · ${esc(x.routeFrom || '')} → ${esc(x.routeTo19 || '')}` : ''}${x.routeActual19 != null ? ` · Réel : ${hoursLabel(x.routeActual19)}` : ''}${x.routeRole19 ? ` · ${esc(x.routeRole19)}` : ''}${x.routeCrew19 ? ' · Collègues' : ''}${x.routeNote19 ? ' · ' + esc(x.routeNote19) : ''}</small>` : ''}
           <div class="actions">
-            <button type="button" onclick="openDaily29('${esc(x.id)}')">${x.report29 ? 'Modifier le rapport' : '＋ Ajouter mon rapport'}</button>
+            <button type="button" onclick="openDaily29(${jsArg(x.id)})">${x.report29 ? 'Modifier le rapport' : '＋ Ajouter mon rapport'}</button>
             ${x.report29 ? REPORT_OK_BADGE : ''}
           </div>
         </article>`;
@@ -2737,7 +3056,6 @@ function renderTimes() {
     '<div class="empty">Aucun pointage enregistré.</div>'
   );
 }
-
 /* =========================================
    SALAIRE (4 ONGLETS, DÉTAIL HEURES & IMPORT PDF AUTOMATIQUE)
    ========================================= */
@@ -2780,8 +3098,10 @@ function ensurePayViewer() {
 }
 
 window.openPayslipPdf = async (id) => {
+  const seq = ++payLoadSeq;
   const slip = items.find((x) => x.id === id);
   const file = await getLocalPdf(id).catch(() => null);
+  if (seq !== payLoadSeq) return;
   if (!file) {
     alert('Fichier PDF absent sur cet appareil. Ré-importe-le une fois pour le consulter directement.');
     return;
@@ -2808,6 +3128,7 @@ window.openPayslipPdf = async (id) => {
 };
 
 window.closePayViewer = () => {
+  payLoadSeq++;
   currentPayId = null;
   const viewer = $('payViewer');
   if (viewer) {
@@ -2993,9 +3314,9 @@ $('payImport').addEventListener('submit', async (e) => {
 
 function renderPayslips() {
   const list = items.filter((x) => x.kind === 'payslip').sort((a, b) => {
-    const cmp = b.month.localeCompare(a.month);
+    const cmp = safeCmp(b.month, a.month);
     if (cmp !== 0) return cmp;
-    return String(b.importedAt || '').localeCompare(String(a.importedAt || ''));
+    return safeCmp(b.importedAt, a.importedAt);
   });
   $('payList').innerHTML = renderChronoFolders(
     'payslips',
@@ -3005,9 +3326,9 @@ function renderPayslips() {
       <div class="result" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin:6px 0;">
         <div><b>${esc(x.month)}</b> · ${esc(x.fileName)} ${x.net ? '· <b style="color:var(--peach);">' + money(x.net) + '</b>' : ''}</div>
         <div class="actions">
-          <button type="button" onclick="openPayslipPdf('${esc(x.id)}')">Consulter</button>
-          <button type="button" onclick="exportLocalFile('${esc(x.id)}')">Exporter PDF</button>
-          <button type="button" class="danger" onclick="removeEntry('${esc(x.id)}')">Supprimer</button>
+          <button type="button" onclick="openPayslipPdf(${jsArg(x.id)})">Consulter</button>
+          <button type="button" onclick="exportLocalFile(${jsArg(x.id)})">Exporter PDF</button>
+          <button type="button" class="danger" onclick="removeEntry(${jsArg(x.id)})">Supprimer</button>
         </div>
       </div>`,
     '<p class="muted">Aucun bulletin importé.</p>',
@@ -3022,7 +3343,8 @@ async function extractPdfLines(file) {
   if (!window.pdfjsLib) throw new Error('Lecteur PDF indisponible.');
   const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
   const allLines = [];
-  for (let p = 1; p <= pdf.numPages; p++) {
+  try {
+    for (let p = 1; p <= pdf.numPages; p++) {
     const page = await pdf.getPage(p);
     const content = await page.getTextContent();
     const rows = [];
@@ -3055,6 +3377,9 @@ async function extractPdfLines(file) {
       }
       if (line.trim()) allLines.push(line.trim());
     }
+    }
+  } finally {
+    await pdf.destroy().catch(() => {});
   }
   return allLines;
 }
@@ -3415,54 +3740,72 @@ window.cmpDraft = () => {
 };
 
 window.cmpClaim = async () => {
+  if (isSavingClaim) return;
   const body = $('cmpMail').value.trim();
   const payMonth = $('cmpMonth').value;
   if (!payMonth) { alert('Choisis d’abord le mois du bulletin.'); return; }
   if (!body) { alert('Prépare ou rédige d’abord la demande de vérification.'); return; }
 
-  if (activeClaimId) {
-    await updateItem(activeClaimId, { month: payMonth, body, date: isoDate(), sentByMail: false, status: 'Enregistrée' });
-  } else {
-    activeClaimId = await saveItem({ kind: 'claim16', month: payMonth, body, status: 'Enregistrée', sentByMail: false, date: isoDate() });
+  isSavingClaim = true;
+  try {
+    if (activeClaimId) {
+      await updateItem(activeClaimId, { month: payMonth, body, date: isoDate(), sentByMail: false, status: 'Enregistrée' });
+    } else {
+      activeClaimId = await saveItem({ kind: 'claim16', month: payMonth, body, status: 'Enregistrée', sentByMail: false, date: isoDate() });
+    }
+    items = await getAllItems();
+    claimRender();
+    alert('Vérification enregistrée dans « Demandes de réclamation enregistrées ».');
+  } catch (err) {
+    console.error(err);
+    alert(`Erreur lors de l'enregistrement : ${err.message || err}`);
+  } finally {
+    isSavingClaim = false;
   }
-  items = await getAllItems();
-  claimRender();
-  alert('Vérification enregistrée dans « Demandes de réclamation enregistrées ».');
 };
 
 window.cmpEmail = async () => {
+  if (isSavingClaim) return;
   const body = $('cmpMail').value.trim();
   const payMonth = $('cmpMonth').value;
   if (!payMonth) { alert('Choisis d’abord le mois du bulletin.'); return; }
   if (!body) { alert('Remplis entièrement ta demande de vérification avant d’ouvrir ta messagerie.'); return; }
 
-  const existing = activeClaimId
-    ? items.find((x) => x.id === activeClaimId && x.kind === 'claim16')
-    : items.find((x) => x.kind === 'claim16' && !isSentClaim(x) && x.month === payMonth && (x.body || '').trim() === body);
+  isSavingClaim = true;
+  try {
+    const existing = activeClaimId
+      ? items.find((x) => x.id === activeClaimId && x.kind === 'claim16')
+      : items.find((x) => x.kind === 'claim16' && !isSentClaim(x) && x.month === payMonth && (x.body || '').trim() === body);
 
-  if (existing) {
-    await updateItem(existing.id, {
-      month: payMonth,
-      body,
-      status: 'Envoyée',
-      sentByMail: true,
-      sentAt: new Date().toISOString()
-    });
-  } else {
-    await saveItem({
-      kind: 'claim16',
-      month: payMonth,
-      body,
-      status: 'Envoyée',
-      sentByMail: true,
-      date: isoDate(),
-      sentAt: new Date().toISOString()
-    });
+    if (existing) {
+      await updateItem(existing.id, {
+        month: payMonth,
+        body,
+        status: 'Envoyée',
+        sentByMail: true,
+        sentAt: new Date().toISOString()
+      });
+    } else {
+      await saveItem({
+        kind: 'claim16',
+        month: payMonth,
+        body,
+        status: 'Envoyée',
+        sentByMail: true,
+        date: isoDate(),
+        sentAt: new Date().toISOString()
+      });
+    }
+    activeClaimId = null;
+    items = await getAllItems();
+    claimRender();
+    location.href = `mailto:?subject=${encodeURIComponent('Vérification de paie – ' + payMonth)}&body=${encodeURIComponent(body)}`;
+  } catch (err) {
+    console.error(err);
+    alert(`Erreur lors de l'enregistrement de la réclamation : ${err.message || err}`);
+  } finally {
+    isSavingClaim = false;
   }
-  activeClaimId = null;
-  items = await getAllItems();
-  claimRender();
-  location.href = `mailto:?subject=${encodeURIComponent('Vérification de paie – ' + payMonth)}&body=${encodeURIComponent(body)}`;
 };
 
 window.loadSavedClaim = (id) => {
@@ -3476,23 +3819,38 @@ window.loadSavedClaim = (id) => {
 };
 
 window.sendSavedClaim = async (id) => {
+  if (isSavingClaim) return;
   const x = items.find((c) => c.id === id && c.kind === 'claim16');
   if (!x || !(x.body || '').trim()) { alert('Cette demande est vide.'); return; }
-  await updateItem(x.id, {
-    status: 'Envoyée',
-    sentByMail: true,
-    sentAt: new Date().toISOString()
-  });
-  if (activeClaimId === id) activeClaimId = null;
-  items = await getAllItems();
-  claimRender();
-  location.href = `mailto:?subject=${encodeURIComponent('Vérification de paie – ' + (x.month || ''))}&body=${encodeURIComponent(x.body)}`;
+
+  isSavingClaim = true;
+  try {
+    await updateItem(x.id, {
+      status: 'Envoyée',
+      sentByMail: true,
+      sentAt: new Date().toISOString()
+    });
+    if (activeClaimId === id) activeClaimId = null;
+    items = await getAllItems();
+    claimRender();
+    location.href = `mailto:?subject=${encodeURIComponent('Vérification de paie – ' + (x.month || ''))}&body=${encodeURIComponent(x.body)}`;
+  } catch (err) {
+    console.error(err);
+    alert(`Erreur lors de la mise à jour : ${err.message || err}`);
+  } finally {
+    isSavingClaim = false;
+  }
 };
 
 window.claimStatus = async (id, status) => {
-  await updateItem(id, { status });
-  items = await getAllItems();
-  claimRender();
+  try {
+    await updateItem(id, { status });
+    items = await getAllItems();
+    claimRender();
+  } catch (err) {
+    console.error(err);
+    alert(`Impossible de modifier le statut : ${err.message || err}`);
+  }
 };
 
 function isSentClaim(x) {
@@ -3514,11 +3872,11 @@ function claimRender() {
       (x) => `
         <div class="result" style="margin:6px 0;">
           <div class="row" style="justify-content:space-between;align-items:center;">
-            <b>Bulletin ${esc(x.month)} · ${esc(x.date)}</b>
+            <b>Bulletin ${esc(x.month)} · ${esc(formatDateSlash(x.date))}</b>
             <div class="actions">
-              <button type="button" onclick="loadSavedClaim('${esc(x.id)}')">Modifier</button>
-              <button type="button" class="primary" onclick="sendSavedClaim('${esc(x.id)}')">Ouvrir par mail</button>
-              <button type="button" class="danger" onclick="removeEntry('${esc(x.id)}')">Supprimer</button>
+              <button type="button" onclick="loadSavedClaim(${jsArg(x.id)})">Modifier</button>
+              <button type="button" class="primary" onclick="sendSavedClaim(${jsArg(x.id)})">Ouvrir par mail</button>
+              <button type="button" class="danger" onclick="removeEntry(${jsArg(x.id)})">Supprimer</button>
             </div>
           </div>
           <p style="white-space:pre-wrap;margin:10px 0 0;font-size:13.5px;">${esc(x.body)}</p>
@@ -3535,12 +3893,12 @@ function claimRender() {
       (x) => `
         <div class="result" style="margin:6px 0;">
           <div class="row" style="justify-content:space-between;align-items:center;">
-            <b>Bulletin ${esc(x.month)} · ${esc(x.date)}</b>
+            <b>Bulletin ${esc(x.month)} · ${esc(formatDateSlash(x.date))}</b>
             <div class="actions">
-              <select style="width:auto;min-height:36px;" onchange="claimStatus('${esc(x.id)}', this.value)">
+              <select style="width:auto;min-height:36px;" onchange="claimStatus(${jsArg(x.id)}, this.value)">
                 ${['Envoyée', 'En attente', 'Régularisée', 'Écart justifié'].map((k) => `<option ${k === x.status ? 'selected' : ''}>${k}</option>`).join('')}
               </select>
-              <button type="button" class="danger" onclick="removeEntry('${esc(x.id)}')">Supprimer</button>
+              <button type="button" class="danger" onclick="removeEntry(${jsArg(x.id)})">Supprimer</button>
             </div>
           </div>
           <p style="white-space:pre-wrap;margin:10px 0 0;font-size:13.5px;">${esc(x.body)}</p>
@@ -3550,6 +3908,7 @@ function claimRender() {
   }
 }
 $('cmpMonth').addEventListener('change', cmpLoad);
+
 /* =========================================
    CONGÉS CIBTP (EXERCICE 1ER MAI — 30 AVRIL, 30 JOURS, MODIFICATION, REDIRECTION & SIMULATEUR)
    ========================================= */
@@ -3562,6 +3921,16 @@ function cibtpExerciseYearForDate(isoStr) {
 
 function cibtpExerciseYear() {
   return cibtpExerciseYearForDate(isoDate()) + cibtpYearOffset;
+}
+
+function countCibtpDaysInExercise(leave, exStart, exEnd) {
+  const s = String(leave?.start || '');
+  const e = String(leave?.end || s);
+  if (!s || !e || e < exStart || s > exEnd) return 0;
+  if (s >= exStart && e <= exEnd) return Number(leave.days) || 0;
+  const clampedStart = s < exStart ? exStart : s;
+  const clampedEnd = e > exEnd ? exEnd : e;
+  return expandCibtpDates(clampedStart, clampedEnd).length;
 }
 
 function expandCibtpDates(startIso, endIso) {
@@ -3641,6 +4010,9 @@ if ($('cpAllowanceForm')) {
       await saveSettingsToStorage(settings);
       renderCibtp();
       alert('Droits de l’exercice CIBTP mis à jour.');
+    } catch (err) {
+      console.error(err);
+      alert(`Erreur lors de l'enregistrement : ${err.message || err}`);
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -3654,13 +4026,12 @@ async function syncLinkedPaidLeaveEntries(leaveId, start, end, expanded) {
   }
 
   const remainingTimes = items.filter((x) => x.kind === 'time' && x.cibtpId !== leaveId);
+  const occupiedDates = new Set(remainingTimes.map((x) => x.date).filter(Boolean));
   const newEntries = [];
 
   for (const d of expanded) {
-    const clash = remainingTimes.find((x) => x.date === d.date && !isPaidLeaveEntry(x));
-    if (clash) continue;
-    const alreadyPaidLeave = remainingTimes.find((x) => x.date === d.date && isPaidLeaveEntry(x));
-    if (alreadyPaidLeave) continue;
+    if (occupiedDates.has(d.date)) continue;
+    occupiedDates.add(d.date);
 
     newEntries.push({
       kind: 'time',
@@ -3722,7 +4093,11 @@ function fillLeaveIdentityIfEmpty() {
         leaveLastName: $('leaveLastName')?.value.trim() || '',
         leaveFirstName: $('leaveFirstName')?.value.trim() || ''
       };
-      await saveSettingsToStorage(settings);
+      try {
+        await saveSettingsToStorage(settings);
+      } catch (err) {
+        console.warn('Sauvegarde nom/prénom impossible :', err);
+      }
     });
   }
 });
@@ -3752,6 +4127,7 @@ function goToLeaveSheetAfterCibtp(start, end, days) {
 
 $('cpForm').addEventListener('submit', async (e) => {
   e.preventDefault();
+  if (isSavingCibtp) return;
   const start = $('cpStart').value;
   const end = $('cpEnd').value;
   if (!start || !end || start > end) { alert('Dates invalides.'); return; }
@@ -3763,6 +4139,7 @@ $('cpForm').addEventListener('submit', async (e) => {
   }
 
   const days = Number($('cpDays').value) || expanded.length;
+  isSavingCibtp = true;
   const btn = e.target.querySelector('button[type="submit"]');
   if (btn) btn.disabled = true;
 
@@ -3780,10 +4157,15 @@ $('cpForm').addEventListener('submit', async (e) => {
 
     items = await getAllItems();
     e.target.reset();
+    if ($('cpEnd')) $('cpEnd').min = '';
     if ($('cpFormPreview')) $('cpFormPreview').textContent = '';
     renderAll();
     goToLeaveSheetAfterCibtp(start, end, days);
+  } catch (err) {
+    console.error(err);
+    alert(`Erreur lors de l'enregistrement des congés : ${err.message || err}`);
   } finally {
+    isSavingCibtp = false;
     if (btn) btn.disabled = false;
   }
 });
@@ -3797,6 +4179,7 @@ window.onEditCibtpDatesChange = (id) => {
 };
 
 window.saveCibtpLeaveEdit = async (id) => {
+  if (isSavingCibtp) return;
   const start = $('cpEditStart_' + id)?.value;
   const end = $('cpEditEnd_' + id)?.value;
   if (!start || !end || start > end) {
@@ -3810,36 +4193,55 @@ window.saveCibtpLeaveEdit = async (id) => {
   }
   const days = Number($('cpEditDays_' + id)?.value) || expanded.length;
 
-  await updateItem(id, {
-    start,
-    end,
-    days,
-    workDays: expanded.filter((d) => !d.isSaturday).length,
-    deductedHours: expanded.reduce((n, d) => n + d.hours, 0)
-  });
+  isSavingCibtp = true;
+  try {
+    await updateItem(id, {
+      start,
+      end,
+      days,
+      workDays: expanded.filter((d) => !d.isSaturday).length,
+      deductedHours: expanded.reduce((n, d) => n + d.hours, 0)
+    });
 
-  await syncLinkedPaidLeaveEntries(id, start, end, expanded);
-  items = await getAllItems();
-  renderAll();
+    await syncLinkedPaidLeaveEntries(id, start, end, expanded);
+    items = await getAllItems();
+    renderAll();
+  } catch (err) {
+    console.error(err);
+    alert(`Erreur lors de la modification des congés : ${err.message || err}`);
+  } finally {
+    isSavingCibtp = false;
+  }
 };
 
 window.removeCibtpLeave = async (id) => {
+  if (isSavingCibtp) return;
   const linkedTimes = items.filter((x) => x.kind === 'time' && x.cibtpId === id);
   const msg = linkedTimes.length
     ? `Supprimer cette période de congés payés ainsi que les ${linkedTimes.length} pointage(s) générés automatiquement ?`
     : 'Supprimer cette période de congés payés ?';
   if (!confirm(msg)) return;
 
-  await deleteItem(id);
-  if (linkedTimes.length) {
-    await deleteItemsBatch(linkedTimes.map((x) => x.id));
+  isSavingCibtp = true;
+  try {
+    await deleteItem(id);
+    if (linkedTimes.length) {
+      await deleteItemsBatch(linkedTimes.map((x) => x.id));
+    }
+    items = await getAllItems();
+    renderAll();
+  } catch (err) {
+    console.error(err);
+    alert(`Erreur lors de la suppression : ${err.message || err}`);
+  } finally {
+    isSavingCibtp = false;
   }
-  items = await getAllItems();
-  renderAll();
 };
 
 $('cpPayForm').addEventListener('submit', async (e) => {
   e.preventDefault();
+  if (isSavingCibtp) return;
+  isSavingCibtp = true;
   const btn = e.target.querySelector('button[type="submit"]');
   if (btn) btn.disabled = true;
   try {
@@ -3847,7 +4249,11 @@ $('cpPayForm').addEventListener('submit', async (e) => {
     items = await getAllItems();
     e.target.reset();
     renderCibtp();
+  } catch (err) {
+    console.error(err);
+    alert(`Erreur lors de l'ajout du versement : ${err.message || err}`);
   } finally {
+    isSavingCibtp = false;
     if (btn) btn.disabled = false;
   }
 });
@@ -3858,8 +4264,8 @@ window.simRemainingCibtp = () => {
   const exEnd = `${y + 1}-04-30`;
   const allowance = Number((settings.cibtpAllowances || {})[y] ?? 30);
   const taken = items
-    .filter((x) => x.kind === 'cibtp' && x.start >= exStart && x.start <= exEnd)
-    .reduce((n, x) => n + Number(x.days || 0), 0);
+    .filter((x) => x.kind === 'cibtp')
+    .reduce((n, x) => n + countCibtpDaysInExercise(x, exStart, exEnd), 0);
   const remaining = Math.max(0, allowance - taken);
   if ($('cpSim')) {
     $('cpSim').value = remaining;
@@ -3876,10 +4282,10 @@ function renderCibtp() {
   if ($('cpPeriodLabel')) $('cpPeriodLabel').textContent = `1er mai ${y} — 30 avr. ${y + 1}`;
   if ($('cpAllowanceInput')) $('cpAllowanceInput').value = allowance;
 
-  const allLeaves = items.filter((x) => x.kind === 'cibtp').sort((a, b) => b.start.localeCompare(a.start));
-  const exLeaves = allLeaves.filter((x) => x.start >= exStart && x.start <= exEnd);
+  const allLeaves = items.filter((x) => x.kind === 'cibtp').sort((a, b) => safeCmp(b.start, a.start));
+  const exLeaves = allLeaves.filter((x) => countCibtpDaysInExercise(x, exStart, exEnd) > 0);
 
-  const taken = exLeaves.reduce((n, x) => n + Number(x.days || 0), 0);
+  const taken = exLeaves.reduce((n, x) => n + countCibtpDaysInExercise(x, exStart, exEnd), 0);
   const remaining = allowance - taken;
 
   if ($('cpSimRemainingBtn')) {
@@ -3896,36 +4302,38 @@ function renderCibtp() {
   $('cpList').innerHTML = renderChronoFolders(
     'cibtp_leaves',
     exLeaves,
-    (x) => monthOf(x.start),
+    (x) => monthOf(x.start < exStart ? exStart : x.start),
     (x) => {
       const exp = expandCibtpDates(x.start, x.end);
       const dedH = x.deductedHours != null ? Number(x.deductedHours) : exp.reduce((n, d) => n + d.hours, 0);
       const linkedCount = items.filter((t) => t.kind === 'time' && t.cibtpId === x.id).length;
+      const inExDays = countCibtpDaysInExercise(x, exStart, exEnd);
+      const splitNote = inExDays !== Number(x.days || 0) ? ` (dont ${inExDays} j sur cet exercice)` : '';
       return `
         <div class="result" style="margin:6px 0;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
             <div>
-              <b>${esc(formatDateSlash(x.start))} → ${esc(formatDateSlash(x.end))}</b> · <b style="color:var(--peach);">${x.days} j ouvrables</b>
+              <b>${esc(formatDateSlash(x.start))} → ${esc(formatDateSlash(x.end))}</b> · <b style="color:var(--peach);">${x.days} j ouvrables${esc(splitNote)}</b>
               <br><small class="muted">Retenue employeur : −${hoursLabel(dedH)}${linkedCount ? ` · ${linkedCount} pointage(s) liés` : ''}</small>
             </div>
             <div class="actions">
-              <button type="button" onclick="document.getElementById('cpEdit_${esc(x.id)}').classList.toggle('hidden')">✎ Modifier</button>
-              <button type="button" class="danger" onclick="removeCibtpLeave('${esc(x.id)}')">Supprimer</button>
+              <button type="button" onclick="document.getElementById(${jsArg('cpEdit_' + x.id)}).classList.toggle('hidden')">✎ Modifier</button>
+              <button type="button" class="danger" onclick="removeCibtpLeave(${jsArg(x.id)})">Supprimer</button>
             </div>
           </div>
           <div id="cpEdit_${esc(x.id)}" class="hidden editor27 mt-12">
-            <div class="field" style="max-width:170px;"><label>Du</label><input type="date" id="cpEditStart_${esc(x.id)}" value="${esc(x.start)}" onchange="onEditCibtpDatesChange('${esc(x.id)}')"></div>
-            <div class="field" style="max-width:170px;"><label>Au (inclus)</label><input type="date" id="cpEditEnd_${esc(x.id)}" value="${esc(x.end)}" onchange="onEditCibtpDatesChange('${esc(x.id)}')"></div>
+            <div class="field" style="max-width:170px;"><label>Du</label><input type="date" id="cpEditStart_${esc(x.id)}" value="${esc(x.start)}" onchange="onEditCibtpDatesChange(${jsArg(x.id)})"></div>
+            <div class="field" style="max-width:170px;"><label>Au (inclus)</label><input type="date" id="cpEditEnd_${esc(x.id)}" value="${esc(x.end)}" onchange="onEditCibtpDatesChange(${jsArg(x.id)})"></div>
             <div class="field" style="max-width:140px;"><label>Jours CIBTP</label><input type="number" id="cpEditDays_${esc(x.id)}" min="1" max="365" value="${Number(x.days) || 1}"></div>
-            <button type="button" class="primary" onclick="saveCibtpLeaveEdit('${esc(x.id)}')">Enregistrer</button>
-            <button type="button" onclick="document.getElementById('cpEdit_${esc(x.id)}').classList.add('hidden')">Annuler</button>
+            <button type="button" class="primary" onclick="saveCibtpLeaveEdit(${jsArg(x.id)})">Enregistrer</button>
+            <button type="button" onclick="document.getElementById(${jsArg('cpEdit_' + x.id)}).classList.add('hidden')">Annuler</button>
           </div>
         </div>`;
     },
     `<p class="muted">Aucun congé payé enregistré sur l'exercice 1er mai ${y} — 30 avr. ${y + 1}.</p>`
   );
 
-  const payments = items.filter((x) => x.kind === 'cppay16').sort((a, b) => b.date.localeCompare(a.date));
+  const payments = items.filter((x) => x.kind === 'cppay16').sort((a, b) => safeCmp(b.date, a.date));
   const payTotalFooter = payments.length
     ? `<p class="muted mt-8">Total des versements : <b>${money(payments.reduce((n, x) => n + Number(x.net), 0))}</b></p>`
     : '';
@@ -3933,7 +4341,7 @@ function renderCibtp() {
     'cibtp_payments',
     payments,
     (x) => monthOf(x.date),
-    (x) => `<div class="result" style="display:flex;justify-content:space-between;align-items:center;margin:6px 0;"><span>${esc(x.date)} · <b style="color:var(--peach);">${money(x.net)}</b></span><button type="button" class="danger" onclick="removeEntry('${esc(x.id)}')">Supprimer</button></div>`,
+    (x) => `<div class="result" style="display:flex;justify-content:space-between;align-items:center;margin:6px 0;"><span>${esc(formatDateSlash(x.date))} · <b style="color:var(--peach);">${money(x.net)}</b></span><button type="button" class="danger" onclick="removeEntry(${jsArg(x.id)})">Supprimer</button></div>`,
     '<p class="muted">Aucun versement enregistré.</p>'
   ) + payTotalFooter;
 
@@ -3965,21 +4373,198 @@ function renderCibtp() {
 async function extractPdfText(file) {
   if (!window.pdfjsLib) throw new Error('Lecteur PDF indisponible.');
   const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
-  let fullText = '';
-  for (let p = 1; p <= pdf.numPages; p++) {
-    const content = await (await pdf.getPage(p)).getTextContent();
-    const clean = fixPdfEncoding(content.items.map((it) => it.str).join(' ').replace(/\s+/g, ' ').trim());
-    if (clean) fullText += `[Page ${p}] ${clean}\n`;
+  try {
+    let fullText = '';
+    for (let p = 1; p <= pdf.numPages; p++) {
+      const content = await (await pdf.getPage(p)).getTextContent();
+      const clean = fixPdfEncoding(content.items.map((it) => it.str).join(' ').replace(/\s+/g, ' ').trim());
+      if (clean) fullText += `[Page ${p}] ${clean}\n`;
+    }
+    return { text: fullText.trim(), pages: pdf.numPages };
+  } finally {
+    await pdf.destroy().catch(() => {});
   }
-  return { text: fullText.trim(), pages: pdf.numPages };
 }
 
-$('dFile').addEventListener('change', () => {
+let docAutofillSeq = 0;
+
+function extractKeywordsFromPdfText(text, refStr = '', titleStr = '') {
+  const stopWords = new Set([
+    'avec', 'sans', 'pour', 'dans', 'sur', 'sous', 'par', 'les', 'des', 'une', 'aux',
+    'que', 'qui', 'quoi', 'dont', 'ou', 'et', 'est', 'sont', 'être', 'avoir', 'faire',
+    'page', 'pages', 'document', 'article', 'chapitre', 'partie', 'notice', 'fiche',
+    'dts', 'isf', 'autre', 'voir', 'selon', 'entre', 'vers', 'plus', 'moins', 'tout',
+    'tous', 'toute', 'toutes', 'cette', 'ces', 'cet', 'leur', 'leurs', 'vous', 'nous'
+  ]);
+  const baseWords = new Set(
+    normalizeText(`${refStr} ${titleStr}`)
+      .split(/[^a-z0-9]+/)
+      .filter((w) => w.length >= 3)
+  );
+  const counts = new Map();
+  const clean = normalizeText(text).replace(/\[page \d+\]/g, ' ');
+
+  for (const m of clean.matchAll(/[a-z0-9]{3,24}/g)) {
+    const w = m[0];
+    if (/^\d+$/.test(w) || stopWords.has(w) || baseWords.has(w)) continue;
+    counts.set(w, (counts.get(w) || 0) + 1);
+  }
+
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 6)
+    .map(([w]) => w)
+    .join(', ');
+}
+
+const DTS_CATALOG = {
+  'DTS 1': "Déroulage et pose de câble et de signalisation d'énergie",
+  'DTS 3': 'Jonction des câbles de signalisation',
+  'DTS 4': 'Raccordement des extrémités de câbles de signalisation',
+  'DTS 5': 'Raccordement des câbles de signalisation et de RCT par perçage-chevillage-inserts',
+  'DTS 6': 'Câblage des connecteurs',
+  'DTS 7': 'Conformité de câblage des installations',
+  'DTS 8': 'Sertissage',
+  'DTS 9': "Jonction/Raccordement des câbles d'énergie et des CDTE",
+  'DTS 10': 'Plage des éléments de protection contre les surtensions et les perturbations électromagnétiques',
+  'DTS 11': 'Desserte, raccordement et câblage des masses métalliques',
+  'DTS 13': 'Contrôle de vitesse par balise (analogique)',
+  'DTS 14': 'Contrôle de vitesse par balise numérique',
+  'DTS 15': 'Positionnement - desserte et câblage des appareils à la voie',
+  'DTS 16A': 'Repérage des installations de signalisation: conducteurs électriques',
+  'DTS 16B': 'Repérage des installations de signalisation: matériel, appareil, équipement',
+  'DTS 18': 'Eurobalise et LEU ansaldo STS',
+  'DTS T': 'Génie civil'
+};
+
+function findKnownDtsInSource(rawSource) {
+  const norm = normalizeText(rawSource)
+    .replace(/\bn\s*[°o]\s*/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const m = norm.match(/\bdts\s*[-–—:/]?\s*(16\s*[ab]|18|15|14|13|11|10|[13456789t])(?:\b|(?=[a-z0-9]))/i);
+  if (!m) return null;
+  const code = `DTS ${m[1].replace(/\s+/g, '').toUpperCase()}`;
+  const officialTitle = DTS_CATALOG[code];
+  if (!officialTitle) return null;
+  return { ref: code, title: officialTitle };
+}
+
+function findKnownDtsCatalogEntry(fileName, lines) {
+  const fromFile = findKnownDtsInSource(fileName);
+  if (fromFile) return fromFile;
+
+  const topHeader = (lines || []).slice(0, 12).join(' ');
+  const fromHeader = findKnownDtsInSource(topHeader);
+  if (fromHeader) return fromHeader;
+
+  return findKnownDtsInSource((lines || []).join(' '));
+}
+
+function detectHabilitationInfo(rawSource, lines = []) {
+  const normSource = normalizeText(rawSource);
+  const normTop = normalizeText((lines || []).slice(0, 12).join(' '));
+  const combined = `${normSource} ${normTop}`;
+
+  const hasHabWord = /\b(?:habilitation(?:s)?|h0v?|b0v?|b1v?|b2v?|br|bc|h1v?|h2v?|hc|he|caces|aipr|sst)\b/i.test(combined);
+  if (!hasHabWord) return null;
+
+  const codes = [...new Set(
+    [...combined.matchAll(/\b(?:h0v?|b0v?|b1v?|b2v?|br|bc|h1v?|h2v?|hc|he|caces\s*r?\d+|aipr|sst)\b/gi)]
+      .map((m) => m[0].replace(/\s+/g, ' ').toUpperCase().trim())
+  )];
+
+  const candidateLine = (lines || [])
+    .slice(0, 15)
+    .find((l) => /\b(?:habilitation|electrique|niveau|indice|titre|autorisation)\b/i.test(normalizeText(l)) && l.length >= 6 && l.length <= 110);
+
+  const baseTitle = candidateLine
+    ? candidateLine.replace(/\s+/g, ' ').trim()
+    : (codes.length ? `Habilitation ${codes.join(' / ')}` : 'Habilitation');
+
+  return {
+    type: 'Autre',
+    title: codes.length && !normalizeText(baseTitle).includes(normalizeText(codes[0]))
+      ? `${baseTitle} (${codes.join(', ')})`
+      : baseTitle
+  };
+}
+
+function parseDocMetadataFromPdf(file, extractedText) {
+  const cleanName = file.name.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const lines = String(extractedText || '')
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^\[Page \d+\]\s*/i, '').trim())
+    .filter(Boolean);
+
+  const joinedTop = lines.slice(0, 25).join(' ');
+  const combined = `${cleanName} ${joinedTop}`;
+
+  let type = '';
+  let ref = '';
+  let title = '';
+  const dtsMatch = findKnownDtsCatalogEntry(cleanName, lines);
+  const habMatch = !dtsMatch ? detectHabilitationInfo(cleanName, lines) : null;
+  if (dtsMatch) {
+    type = 'DTS';
+    ref = dtsMatch.ref;
+    title = dtsMatch.title;
+  } else if (habMatch) {
+    type = habMatch.type;
+    title = habMatch.title;
+    const codeMatch = cleanName.match(/\b(\d{3,6}(?:[-./]\d+)*)\b/);
+    ref = codeMatch ? codeMatch[1] : cleanName;
+  } else {
+    const typeMatch = combined.match(/\b(DTS|ISF)\b/i);
+    if (typeMatch) {
+      type = typeMatch[1].toUpperCase();
+    } else if ($('dType')?.value) {
+      type = $('dType').value;
+    }
+
+    const refMatch = combined.match(/\b((?:DTS|ISF)\s*[-–—:/]?\s*[A-Z0-9]+(?:[.\-/][A-Z0-9]+)*)\b/i);
+    if (refMatch) {
+      ref = refMatch[1].replace(/\s+/g, ' ').trim();
+    } else {
+      const codeMatch = cleanName.match(/\b(\d{3,6}(?:[-./]\d+)*)\b/);
+      ref = codeMatch ? codeMatch[1] : cleanName;
+    }
+
+    const candidateLines = lines
+      .filter((l) => l.length >= 6 && l.length <= 120 && !/^(?:page\s*\d+|dts\s*\d+|isf\s*\d+)$/i.test(l));
+    if (candidateLines.length) {
+      title = candidateLines[0];
+    } else {
+      title = cleanName;
+    }
+  }
+
+  const keys = extractKeywordsFromPdfText(extractedText, ref, title);
+  return { type, ref, title, keys };
+}
+
+$('dFile').addEventListener('change', async () => {
   const f = $('dFile').files[0];
   if (!f) return;
+
   const cleanName = f.name.replace(/\.pdf$/i, '');
   if (!$('dRef').value.trim()) $('dRef').value = cleanName;
   if (!$('dTitle').value.trim()) $('dTitle').value = cleanName;
+
+  if (!window.pdfjsLib) return;
+  const seq = ++docAutofillSeq;
+  try {
+    const { text } = await extractPdfText(f);
+    if (seq !== docAutofillSeq || $('dFile').files[0] !== f || !text) return;
+
+    const meta = parseDocMetadataFromPdf(f, text);
+    if (meta.type && $('dType')) $('dType').value = meta.type;
+    if (meta.ref) $('dRef').value = meta.ref;
+    if (meta.title) $('dTitle').value = meta.title;
+    if (meta.keys && !$('dKeys').value.trim()) $('dKeys').value = meta.keys;
+  } catch (err) {
+    console.warn('Pré-remplissage automatique du document impossible :', err);
+  }
 });
 
 $('docForm').addEventListener('submit', async (e) => {
@@ -4178,24 +4763,53 @@ window.downloadSharedDoc = async (docId) => {
   }
 };
 
+function closeLocalFileModal() {
+  localModalSeq++;
+  currentLocalModalId = null;
+  if ($('localFileModal')) $('localFileModal').classList.add('hidden');
+  if ($('localFileModalContent')) $('localFileModalContent').innerHTML = '';
+  if (currentLocalModalUrl) {
+    URL.revokeObjectURL(currentLocalModalUrl);
+    currentLocalModalUrl = null;
+  }
+  currentLocalModalPageUrl = null;
+}
+
+if ($('closeLocalModalBtn')) $('closeLocalModalBtn').addEventListener('click', closeLocalFileModal);
+if ($('openLocalModalTabBtn')) {
+  $('openLocalModalTabBtn').addEventListener('click', () => {
+    if (currentLocalModalPageUrl) window.open(currentLocalModalPageUrl, '_blank');
+  });
+}
+if ($('localFileModal')) {
+  $('localFileModal').addEventListener('click', (e) => {
+    if (e.target === $('localFileModal')) closeLocalFileModal();
+  });
+}
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && $('localFileModal') && !$('localFileModal').classList.contains('hidden')) {
+    closeLocalFileModal();
+  }
+});
+
 window.openPdfAtPage = async (docId, pageNum = 1) => {
   const doc = items.find((x) => x.id === docId);
-  const seq = ++docLoadSeq;
+  const seq = ++localModalSeq;
   const file = await getLocalPdf(docId).catch(() => null);
-  if (seq !== docLoadSeq) return;
-  if (!file) { alert('Fichier PDF absent sur cet appareil. Ré-importe-le une fois pour activer l’ouverture directe.'); return; }
-  currentDocId = docId;
-  if (currentPdfUrl) URL.revokeObjectURL(currentPdfUrl);
-  currentPdfUrl = URL.createObjectURL(file);
-  currentPdfPageUrl = file.type === 'application/pdf' ? `${currentPdfUrl}#page=${pageNum}&navpanes=0&view=FitH` : currentPdfUrl;
-  $('docViewerTitle').textContent = `${doc ? (doc.ref || doc.title || doc.fileName || doc.name) : 'Document'} ${file.type === 'application/pdf' ? '— Page ' + pageNum : ''}`;
-  $('docViewerHint').textContent = '';
-  $('docViewerContent').innerHTML = file.type.startsWith('image/')
-    ? `<img src="${currentPdfUrl}" style="max-width:100%;border-radius:12px;">`
-    : `<iframe class="preview-pdf" src="${currentPdfPageUrl}"></iframe>`;
-  $('docViewer').classList.remove('hidden');
-  goToPage('docs');
-  $('docViewer').scrollIntoView({ behavior: 'smooth' });
+  if (seq !== localModalSeq) return;
+  if (!file) { alert('Fichier absent sur cet appareil. Ré-importe-le une fois pour activer l’ouverture directe.'); return; }
+  currentLocalModalId = docId;
+  if (currentLocalModalUrl) URL.revokeObjectURL(currentLocalModalUrl);
+  currentLocalModalUrl = URL.createObjectURL(file);
+  currentLocalModalPageUrl = file.type === 'application/pdf'
+    ? `${currentLocalModalUrl}#page=${pageNum}&navpanes=0&view=FitH`
+    : currentLocalModalUrl;
+  const title = doc ? (doc.ref || doc.title || doc.fileName || doc.name) : 'Document';
+  $('localFileModalTitle').textContent = `${title}${file.type === 'application/pdf' ? ' — Page ' + pageNum : ''}`;
+  $('localFileModalContent').innerHTML = file.type.startsWith('image/')
+    ? `<img src="${currentLocalModalUrl}" alt="${esc(title)}">`
+    : `<iframe class="preview-pdf" src="${currentLocalModalPageUrl}"></iframe>`;
+  $('localFileModal').classList.remove('hidden');
 };
 
 window.exportLocalFile = async (docId) => {
@@ -4251,9 +4865,9 @@ function renderDocs() {
             ${x.publishedBy ? `<br><small class="muted">Publié par ${esc(x.publishedBy)}</small>` : ''}
           </div>
           <div class="actions">
-            ${x.hasPdf || x.fileName ? `<button type="button" class="primary" onclick="openSharedDocAtPage('${esc(x.id)}', 1)">Ouvrir le PDF</button>` : ''}
-            ${x.hasPdf || x.fileName ? `<button type="button" onclick="downloadSharedDoc('${esc(x.id)}')">Télécharger</button>` : ''}
-            ${admin ? `<button type="button" class="danger" onclick="deleteSharedDocEntry('${esc(x.id)}')">Supprimer</button>` : ''}
+            ${x.hasPdf || x.fileName ? `<button type="button" class="primary" onclick="openSharedDocAtPage(${jsArg(x.id)}, 1)">Ouvrir le PDF</button>` : ''}
+            ${x.hasPdf || x.fileName ? `<button type="button" onclick="downloadSharedDoc(${jsArg(x.id)})">Télécharger</button>` : ''}
+            ${admin ? `<button type="button" class="danger" onclick="deleteSharedDocEntry(${jsArg(x.id)})">Supprimer</button>` : ''}
           </div>
         </div>`).join('')
     : '<div class="empty">Aucun document publié dans la bible technique pour le moment.</div>';
@@ -4284,7 +4898,7 @@ function searchDocs() {
           <div class="result">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
               <b>${esc(doc.type)} · ${esc(doc.ref)} — ${esc(doc.title)}</b>
-              ${doc.hasPdf || doc.fileName ? `<button type="button" class="primary" onclick="openSharedDocAtPage('${esc(doc.id)}', ${match.page})">Ouvrir page ${match.page} ↗</button>` : ''}
+              ${doc.hasPdf || doc.fileName ? `<button type="button" class="primary" onclick="openSharedDocAtPage(${jsArg(doc.id)}, ${match.page})">Ouvrir page ${match.page} ↗</button>` : ''}
             </div>
             ${excerptHtml}
           </div>`;
@@ -4311,6 +4925,7 @@ const sigPt = (e) => {
 
 function invalidateLeave() {
   $('leavePreview').replaceChildren();
+  leaveMailText = '';
 }
 
 sigCanvas.addEventListener('pointerdown', (e) => {
@@ -4378,10 +4993,10 @@ $('cancelLeave').addEventListener('click', () => {
   const last = $('leaveLastName') ? $('leaveLastName').value : '';
   const first = $('leaveFirstName') ? $('leaveFirstName').value : '';
   $('leaveForm').reset();
+  if ($('leaveEnd')) $('leaveEnd').min = '';
   if ($('leaveLastName')) $('leaveLastName').value = last;
   if ($('leaveFirstName')) $('leaveFirstName').value = first;
   $('clearLeaveSignature').click();
-  leaveMailText = '';
 });
 
 function buildFsLeaveSvg({ lastName, firstName, leaveType, startSlash, endSlash, todaySlash, note, sigDataUrl }) {
@@ -4448,16 +5063,60 @@ window.printLeave = () => {
   if (!svg) { alert('Prépare et signe la demande avant de l’imprimer.'); return; }
   const w = window.open('', '_blank');
   if (!w) { alert('Autorise les fenêtres pop-up pour imprimer.'); return; }
-  w.document.write(`<html lang="fr"><head><meta charset="utf-8"><base href="${esc(location.href)}"><title>Demande d'absence — FS SIGNALING</title><style>@page{size:A4 portrait;margin:0;}body{margin:0;background:#fff;}svg{max-width:none!important;border-radius:0!important;box-shadow:none!important;}</style></head><body>${svg.outerHTML}</body></html>`);
+  const printScript = '<scr' + 'ipt>(function(){var done=false;function go(){if(done)return;done=true;window.focus();window.print();}var img=new Image();img.onload=go;img.onerror=go;img.src="img/demande-absence-fs.png";if(img.complete)go();setTimeout(go,2500);})();</scr' + 'ipt>';
+  w.document.write(`<html lang="fr"><head><meta charset="utf-8"><base href="${esc(location.href)}"><title>Demande d'absence — FS SIGNALING</title><style>@page{size:A4 portrait;margin:0;}body{margin:0;background:#fff;}svg{max-width:none!important;border-radius:0!important;box-shadow:none!important;}</style></head><body>${svg.outerHTML}${printScript}</body></html>`);
   w.document.close();
-  w.focus();
-  setTimeout(() => w.print(), 300);
 };
 
 window.draftLeaveMail = () => {
   if (!leaveMailText) { alert('Prépare d’abord la demande.'); return; }
   location.href = `mailto:?subject=${encodeURIComponent("Demande d'absence — FS SIGNALING")}&body=${encodeURIComponent('Bonjour,\n\n' + leaveMailText + '\n\nVeuillez trouver ma demande signée en pièce jointe.\n\nCordialement,')}`;
 };
+
+let adminDocAutofillSeq = 0;
+
+if ($('adminDocFile')) {
+  $('adminDocFile').addEventListener('change', async () => {
+    const f = $('adminDocFile').files[0];
+    if (!f) return;
+
+    const cleanName = f.name.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if ($('adminDocTitle') && !$('adminDocTitle').value.trim()) {
+      $('adminDocTitle').value = cleanName;
+    }
+
+    if (!window.pdfjsLib || typeof extractPdfText !== 'function') return;
+    const seq = ++adminDocAutofillSeq;
+
+    try {
+      const { text } = await extractPdfText(f);
+      if (seq !== adminDocAutofillSeq || $('adminDocFile').files[0] !== f) return;
+
+      const lines = String(text || '')
+        .split(/\r?\n/)
+        .map((l) => l.replace(/^\[Page \d+\]\s*/i, '').trim())
+        .filter(Boolean);
+
+      const habMatch = detectHabilitationInfo(cleanName, lines);
+      if (habMatch) {
+        if ($('adminDocTitle')) $('adminDocTitle').value = habMatch.title;
+        if ($('adminDocCat')) {
+          const opts = [...$('adminDocCat').options];
+          const matchOpt = opts.find((o) => /habilit|certif|secu|form|autre/i.test(normalizeText(o.value || o.textContent)));
+          if (matchOpt) $('adminDocCat').value = matchOpt.value;
+        }
+        return;
+      }
+
+      const firstTitle = lines.find((l) => l.length >= 6 && l.length <= 110);
+      if (firstTitle && $('adminDocTitle')) {
+        $('adminDocTitle').value = firstTitle;
+      }
+    } catch (err) {
+      console.warn('Détection auto document administratif impossible :', err);
+    }
+  });
+}
 
 $('adminDocForm').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -4471,6 +5130,9 @@ $('adminDocForm').addEventListener('submit', async (e) => {
     items = await getAllItems();
     e.target.reset();
     renderAdminDocs();
+  } catch (err) {
+    console.error(err);
+    alert(`Erreur lors de l'ajout du document : ${err.message || err}`);
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -4483,9 +5145,9 @@ function renderAdminDocs() {
         <div class="result" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
           <div><span class="tag">${esc(x.cat)}</span> <b>${esc(x.title)}</b> <small class="muted">· ${esc(x.fileName)}</small></div>
           <div class="actions">
-            <button type="button" onclick="openPdfAtPage('${esc(x.id)}', 1)">Consulter</button>
-            <button type="button" onclick="exportLocalFile('${esc(x.id)}')">Exporter</button>
-            <button type="button" class="danger" onclick="removeEntry('${esc(x.id)}')">Supprimer</button>
+            <button type="button" onclick="openPdfAtPage(${jsArg(x.id)}, 1)">Consulter</button>
+            <button type="button" onclick="exportLocalFile(${jsArg(x.id)})">Exporter</button>
+            <button type="button" class="danger" onclick="removeEntry(${jsArg(x.id)})">Supprimer</button>
           </div>
         </div>`).join('')
     : '<p class="muted">Aucun document administratif enregistré.</p>';
@@ -4513,15 +5175,15 @@ window.loadReportAccess = () => {
 
   const a = $('reportStart').value, b = $('reportEnd').value;
   if (!a || !b || a > b) { alert('Sélectionne une période valide.'); return; }
-  const t = items.filter((x) => x.kind === 'time' && !isDeductibleAbsence(x) && x.date >= a && x.date <= b).sort((x, y) => x.date.localeCompare(y.date));
+  const t = items.filter((x) => x.kind === 'time' && !isDeductibleAbsence(x) && x.date >= a && x.date <= b).sort((x, y) => safeCmp(x.date, y.date));
   box.innerHTML = t.length
     ? t.map((x) => `
         <div class="result">
-          <b>${esc(x.date)} · ${esc(formatSiteDisplay(x))}</b>
+          <b>${esc(formatDateSlash(x.date))} · ${esc(formatSiteDisplay(x))}</b>
           <div class="row mt-8">
             <div class="field"><label>Début accès</label><input type="time" id="raS_${esc(x.id)}" value="${esc(x.trackStart || '')}"></div>
             <div class="field"><label>Fin accès</label><input type="time" id="raE_${esc(x.id)}" value="${esc(x.trackEnd || '')}"></div>
-            <button type="button" onclick="saveTrackAccess('${esc(x.id)}')">Enregistrer</button>
+            <button type="button" onclick="saveTrackAccess(${jsArg(x.id)})">Enregistrer</button>
           </div>
         </div>`).join('')
     : '<p class="muted">Aucun pointage sur cette période.</p>';
@@ -4534,9 +5196,14 @@ window.loadReportAccess = () => {
 window.saveTrackAccess = async (id) => {
   const s = $('raS_' + id).value, e = $('raE_' + id).value;
   if (Boolean(s) !== Boolean(e)) { alert('Renseigne les deux horaires ou laisse les deux vides.'); return; }
-  await updateItem(id, { trackStart: s, trackEnd: e, trackHours: calcDuration(s, e) });
-  items = await getAllItems();
-  alert('Accès aux voies enregistré.');
+  try {
+    await updateItem(id, { trackStart: s, trackEnd: e, trackHours: calcDuration(s, e) });
+    items = await getAllItems();
+    alert('Accès aux voies enregistré.');
+  } catch (err) {
+    console.error(err);
+    alert(`Erreur lors de l'enregistrement : ${err.message || err}`);
+  }
 };
 
 function listDaily29() {
@@ -4547,7 +5214,7 @@ function listDaily29() {
     (!a || x.date >= a) &&
     (!b || x.date <= b) &&
     (isUnpaidAbsenceOnly(x) || Number(x.hours) > 0)
-  ).sort((x, y) => y.date.localeCompare(x.date));
+  ).sort((x, y) => safeCmp(y.date, x.date));
 
   $('dailyList29').innerHTML = t.length
     ? t.map((x) => {
@@ -4558,10 +5225,11 @@ function listDaily29() {
               <span class="tag" style="background:var(--danger-bg);color:var(--danger-txt);">Absent</span>
             </div>`;
         }
+        const ot = Number(x.overtimeHours) || 0;
         return `
           <div class="dailyLine29">
-            <span><b style="text-transform:capitalize;">${esc(dateFR(x.date))}</b><br><small class="muted">${esc(formatSiteDisplay(x))} · ${esc(x.type)} · ${x.report29 ? REPORT_OK_BADGE : 'À compléter'}</small></span>
-            <button type="button" onclick="openDaily29('${esc(x.id)}')">${x.report29 ? 'Modifier' : 'Ajouter'}</button>
+            <span><b style="text-transform:capitalize;">${esc(dateFR(x.date))}</b><br><small class="muted">${esc(formatSiteDisplay(x, true))} · ${esc(x.type)} · ${hoursLabel(Number(x.hours) || 0)}${ot > 0 ? ` (dont ${hoursLabel(ot)} supp.)` : ''} · ${x.report29 ? REPORT_OK_BADGE : 'À compléter'}</small></span>
+            <button type="button" onclick="openDaily29(${jsArg(x.id)})">${x.report29 ? 'Modifier' : 'Ajouter'}</button>
           </div>`;
       }).join('')
     : '<p class="muted">Aucun pointage travaillé sur cette période.</p>';
@@ -4623,9 +5291,14 @@ window.custom30 = async (i) => {
   v = v.trim().slice(0, 80);
   draft30 = collect30();
   settings.customTasks30 = [...new Set([...(settings.customTasks30 || []), v])];
-  await saveSettingsToStorage(settings);
-  draft30[i].tasks = [...new Set([...draft30[i].tasks, v])];
-  paint30();
+  try {
+    await saveSettingsToStorage(settings);
+    draft30[i].tasks = [...new Set([...draft30[i].tasks, v])];
+    paint30();
+  } catch (err) {
+    console.error(err);
+    alert(`Erreur lors de l'enregistrement : ${err.message || err}`);
+  }
 };
 
 window.openDaily29 = (id) => {
@@ -4636,7 +5309,7 @@ window.openDaily29 = (id) => {
   if (!draft30.length) draft30 = [{ scope: 'Guérite', ref: '', tasks: [], pct: null, note: '' }];
   $('dailyEditor29').innerHTML = `
     <div class="card" style="border-color:rgba(240,190,149,0.35);">
-      <h3 style="text-transform:capitalize;">${esc(dateFR(x.date))} · ${esc(formatSiteDisplay(x))}</h3>
+      <h3 style="text-transform:capitalize;">${esc(dateFR(x.date))} · ${esc(formatSiteDisplay(x, true))}</h3>
       <div id="instList30"></div>
       <button type="button" onclick="add30()">＋ Ajouter une installation</button>
       <div class="row mt-16">
@@ -4644,7 +5317,7 @@ window.openDaily29 = (id) => {
         <div class="field"><label>Fin accès voies</label><input id="trackB29" type="time" value="${esc(x.trackEnd || '')}"></div>
       </div>
       <div class="actions mt-16">
-        <button type="button" class="primary" onclick="saveDaily29('${esc(id)}')">Enregistrer le rapport</button>
+        <button type="button" class="primary" onclick="saveDaily29(${jsArg(id)})">Enregistrer le rapport</button>
         <button type="button" onclick="$('dailyEditor29').replaceChildren()">Fermer</button>
       </div>
     </div>`;
@@ -4655,11 +5328,16 @@ window.openDaily29 = (id) => {
 window.saveDaily29 = async (id) => {
   const a = $('trackA29').value, b = $('trackB29').value, rs = collect30();
   if (Boolean(a) !== Boolean(b)) { alert('Renseigne les deux horaires d’accès.'); return; }
-  await updateItem(id, { trackStart: a, trackEnd: b, trackHours: calcDuration(a, b), report29: { ...rs[0], installations: rs } });
-  items = await getAllItems();
-  $('dailyEditor29').replaceChildren();
-  renderAll();
-  alert('Rapport enregistré.');
+  try {
+    await updateItem(id, { trackStart: a, trackEnd: b, trackHours: calcDuration(a, b), report29: { ...rs[0], installations: rs } });
+    items = await getAllItems();
+    $('dailyEditor29').replaceChildren();
+    renderAll();
+    alert('Rapport enregistré.');
+  } catch (err) {
+    console.error(err);
+    alert(`Erreur lors de l'enregistrement du rapport : ${err.message || err}`);
+  }
 };
 
 function build31() {
@@ -4671,7 +5349,7 @@ function build31() {
     x.date >= a &&
     x.date <= b &&
     (isUnpaidAbsenceOnly(x) || Number(x.hours) > 0 || Number(x.routeHours) > 0)
-  ).sort((x, y) => x.date.localeCompare(y.date));
+  ).sort((x, y) => safeCmp(x.date, y.date));
 
   const f = items.filter((x) => x.kind === 'site' && x.date >= a && x.date <= b && ['ARF', 'Photo chantier'].includes(x.type));
   const days = new Set(t.filter((x) => !isUnpaidAbsenceOnly(x) && Number(x.hours) > 0).map((x) => x.date)).size;
@@ -4711,12 +5389,12 @@ function build31() {
   });
   if (latest.size) {
     lines.push('', '3. DERNIERS AVANCEMENTS');
-    for (const { siteLbl, x, r } of latest.values()) lines.push(`${siteLbl} — ${r.scope} ${r.ref || ''} : ${r.pct} % (${x.date})`);
+    for (const { siteLbl, x, r } of latest.values()) lines.push(`${siteLbl} — ${r.scope} ${r.ref || ''} : ${r.pct} % (${formatDateSlash(x.date)})`);
   }
-  lines.push('', `Pièces à joindre : ${f.map((x) => `${x.date} — ${x.fileName || x.name}`).join('; ') || 'Aucune pièce enregistrée'}`);
+  lines.push('', `Pièces à joindre : ${f.map((x) => `${formatDateSlash(x.date)} — ${x.fileName || x.name}`).join('; ') || 'Aucune pièce enregistrée'}`);
 
   $('reportFiles').innerHTML = f.length
-    ? f.map((x) => `<div class="result" style="display:flex;justify-content:space-between;align-items:center;"><span>${esc(x.date)} · ${esc(x.fileName || x.name)}</span>${x.fileName ? `<button type="button" onclick="exportLocalFile('${esc(x.id)}')">Exporter</button>` : ''}</div>`).join('')
+    ? f.map((x) => `<div class="result" style="display:flex;justify-content:space-between;align-items:center;"><span>${esc(formatDateSlash(x.date))} · ${esc(x.fileName || x.name)}</span>${x.fileName ? `<button type="button" onclick="exportLocalFile(${jsArg(x.id)})">Exporter</button>` : ''}</div>`).join('')
     : '<p class="muted">Aucune ARF datée sur cette période.</p>';
 
   const body = lines.join('\n');
@@ -4737,7 +5415,7 @@ window.print31 = () => {
 };
 window.mail31 = () => {
   const r = preview31(); if (!r) return;
-  $('mailSubject31').value = `Pointages et rapport — ${r.a} au ${r.b}`;
+  $('mailSubject31').value = `Pointages et rapport — ${formatDateSlash(r.a)} au ${formatDateSlash(r.b)}`;
   $('mailBody31').value = `Bonjour,\n\nVeuillez trouver mes pointages et mon rapport d'intervention.\n\n${r.body}\n\nCordialement,\n`;
   $('mailPanel31').classList.remove('hidden');
   $('mailPanel31').scrollIntoView({ behavior: 'smooth' });
@@ -4760,13 +5438,16 @@ $('siteForm').addEventListener('submit', async (e) => {
     e.target.reset();
     $('sDate').value = isoDate();
     renderSites();
+  } catch (err) {
+    console.error(err);
+    alert(`Erreur lors de l'enregistrement : ${err.message || err}`);
   } finally {
     if (btn) btn.disabled = false;
   }
 });
 
 function renderSites() {
-  const list = items.filter((x) => x.kind === 'site').sort((a, b) => b.date.localeCompare(a.date));
+  const list = items.filter((x) => x.kind === 'site').sort((a, b) => safeCmp(b.date, a.date));
   $('siteList').innerHTML = renderChronoFolders(
     'sites',
     list,
@@ -4774,12 +5455,12 @@ function renderSites() {
     (x) => `
       <div class="result" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin:6px 0;">
         <div>
-          <b>${esc(x.date)} · <span class="tag">${esc(x.type)}</span> · ${esc(x.name)}</b>
+          <b>${esc(formatDateSlash(x.date))} · <span class="tag">${esc(x.type)}</span> · ${esc(x.name)}</b>
           ${x.note ? `<p class="muted" style="margin:6px 0 0;">${esc(x.note)}</p>` : ''}
         </div>
         <div class="actions">
-          ${x.fileName ? `<button type="button" onclick="openPdfAtPage('${esc(x.id)}', 1)">Voir</button>` : ''}
-          <button type="button" class="danger" onclick="removeEntry('${esc(x.id)}')">Supprimer</button>
+          ${x.fileName ? `<button type="button" onclick="openPdfAtPage(${jsArg(x.id)}, 1)">Voir</button>` : ''}
+          <button type="button" class="danger" onclick="removeEntry(${jsArg(x.id)})">Supprimer</button>
         </div>
       </div>`,
     '<p class="muted">Aucun document de chantier enregistré.</p>'
@@ -4787,8 +5468,59 @@ function renderSites() {
 }
 
 /* =========================================
-   SUPPRESSION, PARAMÈTRES & EXPORT JSON
+   SUPPRESSION, NETTOYAGE DOUBLONS, PARAMÈTRES & EXPORT JSON
    ========================================= */
+function timeEntrySignature(x) {
+  return JSON.stringify([
+    x.date || '',
+    x.type || '',
+    Number(x.hours) || 0,
+    Number(x.overtimeHours) || 0,
+    Number(x.absenceHours) || 0,
+    x.start || '',
+    x.end || '',
+    x.amStart || '',
+    x.amEnd || '',
+    x.pmStart || '',
+    x.pmEnd || '',
+    extractExactCode3(x.siteCode) || '',
+    Boolean(x.gd21),
+    Boolean(x.meal21),
+    Number(x.routeHours) || 0,
+    String(x.note || '').trim()
+  ]);
+}
+
+async function deduplicateIdenticalTimeEntries() {
+  const timeRows = items.filter((x) => x.kind === 'time');
+  if (timeRows.length < 2) return;
+
+  const groups = new Map();
+  for (const row of timeRows) {
+    const sig = timeEntrySignature(row);
+    if (!groups.has(sig)) groups.set(sig, []);
+    groups.get(sig).push(row);
+  }
+
+  const toDelete = [];
+  for (const list of groups.values()) {
+    if (list.length <= 1) continue;
+    list.sort((a, b) => {
+      const repDiff = Number(Boolean(b.report29)) - Number(Boolean(a.report29));
+      if (repDiff !== 0) return repDiff;
+      return String(a.createdAt || a.id || '').localeCompare(String(b.createdAt || b.id || ''));
+    });
+    for (let i = 1; i < list.length; i++) {
+      toDelete.push(list[i].id);
+    }
+  }
+
+  if (toDelete.length) {
+    await deleteItemsBatch(toDelete);
+    items = await getAllItems();
+  }
+}
+
 function updateSettingsPreview() {
   const el = $('settingsBasePreview');
   if (!el) return;
@@ -4806,17 +5538,22 @@ function updateSettingsPreview() {
 
 window.removeEntry = async (id) => {
   if (!confirm('Supprimer cet élément ?')) return;
-  await deleteItem(id);
-  await deleteLocalPdf(id).catch(() => {});
-  if (editingTimeId === id) {
-    editingTimeId = null;
-    setTimeEditMode(false);
+  try {
+    await deleteItem(id);
+    await deleteLocalPdf(id).catch(() => {});
+    if (editingTimeId === id) {
+      resetTimeForm();
+    }
+    if (activeClaimId === id) activeClaimId = null;
+    if (currentPayId === id) closePayViewer();
+    if (currentDocId === id) closeDocViewer();
+    if (currentLocalModalId === id) closeLocalFileModal();
+    items = await getAllItems();
+    renderAll();
+  } catch (err) {
+    console.error(err);
+    alert(`Erreur lors de la suppression : ${err.message || err}`);
   }
-  if (activeClaimId === id) activeClaimId = null;
-  if (currentPayId === id) closePayViewer();
-  if (currentDocId === id) closeDocViewer();
-  items = await getAllItems();
-  renderAll();
 };
 
 $('saveSettings').addEventListener('click', async () => {
@@ -4834,16 +5571,22 @@ $('saveSettings').addEventListener('click', async () => {
     return;
   }
 
-  settings = {
+  const nextSettings = {
     ...settings,
     rate,
     nightRate,
     gdRate,
     mealRate
   };
-  await saveSettingsToStorage(settings);
-  renderAll();
-  alert(`Réglages enregistrés. Nouvelle base brute mensuelle (151,67 h) : ${money(151.67 * settings.rate)}.`);
+  try {
+    await saveSettingsToStorage(nextSettings);
+    settings = nextSettings;
+    renderAll();
+    alert(`Réglages enregistrés. Nouvelle base brute mensuelle (151,67 h) : ${money(151.67 * settings.rate)}.`);
+  } catch (err) {
+    console.error(err);
+    alert(`Erreur lors de l'enregistrement des réglages : ${err.message || err}`);
+  }
 });
 
 $('exportBtn').addEventListener('click', () => {
@@ -4859,7 +5602,20 @@ $('importFile').addEventListener('change', async (e) => {
     if (!data || typeof data !== 'object' || (data.items !== undefined && !Array.isArray(data.items))) {
       throw new Error('Format JSON invalide');
     }
-    await importItemsBatch(data.items || []);
+    const existingTimeDates = new Set(
+      items.filter((x) => x.kind === 'time' && x.date).map((x) => x.date)
+    );
+    const filteredItems = (data.items || []).filter((entry) => {
+      if (!entry || typeof entry !== 'object') return false;
+      if (entry.kind === 'time' && entry.date) {
+        if (existingTimeDates.has(entry.date)) return false;
+        existingTimeDates.add(entry.date);
+      }
+      return true;
+    });
+    if (filteredItems.length) {
+      await importItemsBatch(filteredItems);
+    }
     if (data.settings && typeof data.settings === 'object') {
       settings = { ...DEFAULT_SETTINGS, ...data.settings };
       await saveSettingsToStorage(settings);
@@ -4869,6 +5625,7 @@ $('importFile').addEventListener('change', async (e) => {
       $('mealRate').value = settings.mealRate;
     }
     items = await getAllItems();
+    await deduplicateIdenticalTimeEntries().catch((err) => console.warn('Nettoyage doublons impossible :', err));
     await syncExistingPointagesWithPlanning();
     renderAll();
     alert('Import terminé.');
@@ -4882,24 +5639,29 @@ $('importFile').addEventListener('change', async (e) => {
 if ($('bugReportForm')) {
   $('bugReportForm').addEventListener('submit', (e) => {
     e.preventDefault();
+    const type = $('bugType')?.value || 'Bug';
     const subject = $('bugSubject').value.trim();
     const desc = $('bugDescription').value.trim();
     if (!subject || !desc) return;
 
+    const isImprovement = type === 'Amélioration';
     const reporterEmail = userProfile?.email || currentUser?.email || 'Inconnu';
     const reporterName = [settings.leaveFirstName, settings.leaveLastName].filter(Boolean).join(' ').trim();
     const reporterUid = userProfile?.uid || currentUser?.uid || '—';
 
-    const mailSubject = `[MON ESPACE PRO — Signalement de bug] ${subject}`;
+    const mailSubject = `[MON ESPACE PRO — ${type}] ${subject}`;
     const mailBody = [
-      'Signalement de bug envoyé depuis le site MON ESPACE PRO.',
+      isImprovement
+        ? "Proposition d'amélioration envoyée depuis MON ESPACE PRO."
+        : 'Signalement de bug envoyé depuis MON ESPACE PRO.',
       '',
-      `Signalé par : ${reporterName ? `${reporterName} (${reporterEmail})` : reporterEmail}`,
+      `Type : ${type}`,
+      `Envoyé par : ${reporterName ? `${reporterName} (${reporterEmail})` : reporterEmail}`,
       `Identifiant (UID) : ${reporterUid}`,
       `Date : ${new Date().toLocaleString('fr-FR')}`,
       `URL : ${location.href}`,
       '',
-      'Description du bug :',
+      'Description :',
       desc
     ].join('\n');
 
@@ -4912,69 +5674,98 @@ if ($('bugReportForm')) {
    INITIALISATION
    ========================================= */
 async function initApp() {
-  userProfile = await loadUserProfile();
-  applyRoleUI();
-  accountTab('profile');
+  const seq = ++initAppSeq;
+  try {
+    userProfile = await loadUserProfile();
+    if (seq !== initAppSeq) return;
+    applyRoleUI();
+    accountTab('profile');
 
-  settings = await loadSettings();
-  fillLeaveIdentityIfEmpty();
-  items = await getAllItems();
-  try {
-    sharedPlannings = await getSharedPlannings();
-  } catch (err) {
-    console.warn('Impossible de charger les plannings communs :', err);
-    sharedPlannings = [];
-  }
-  try {
-    sharedDocs = await getSharedDocs();
-  } catch (err) {
-    console.warn('Impossible de charger la bible technique commune :', err);
-    sharedDocs = [];
-  }
-  if (isAdmin()) {
+    settings = await loadSettings();
+    if (seq !== initAppSeq) return;
+    fillLeaveIdentityIfEmpty();
+    items = await getAllItems();
+    if (seq !== initAppSeq) return;
+
     try {
-      invites = await getInvites();
+      await deduplicateIdenticalTimeEntries();
     } catch (err) {
-      console.warn('Impossible de charger les invitations :', err);
+      console.warn('Nettoyage automatique des doublons impossible :', err);
+    }
+    if (seq !== initAppSeq) return;
+
+    try {
+      sharedPlannings = await getSharedPlannings();
+    } catch (err) {
+      console.warn('Impossible de charger les plannings communs :', err);
+      sharedPlannings = [];
+    }
+    if (seq !== initAppSeq) return;
+
+    try {
+      sharedDocs = await getSharedDocs();
+    } catch (err) {
+      console.warn('Impossible de charger la bible technique commune :', err);
+      sharedDocs = [];
+    }
+    if (seq !== initAppSeq) return;
+
+    if (isAdmin()) {
+      try {
+        invites = await getInvites();
+      } catch (err) {
+        console.warn('Impossible de charger les invitations :', err);
+        invites = [];
+      }
+    } else {
       invites = [];
     }
-  } else {
-    invites = [];
-  }
+    if (seq !== initAppSeq) return;
 
-  await syncExistingPointagesWithPlanning();
+    try {
+      await syncExistingPointagesWithPlanning();
+    } catch (err) {
+      console.warn('Synchronisation des pointages avec le planning différée :', err);
+    }
+    if (seq !== initAppSeq) return;
 
-  $('rate').value = settings.rate;
-  $('nightRate').value = settings.nightRate;
-  $('gdRate').value = settings.gdRate;
-  $('mealRate').value = settings.mealRate;
-  updateSettingsPreview();
+    $('rate').value = settings.rate;
+    $('nightRate').value = settings.nightRate;
+    $('gdRate').value = settings.gdRate;
+    $('mealRate').value = settings.mealRate;
+    updateSettingsPreview();
 
-  const today = isoDate();
-  const ym = today.slice(0, 7);
-  selectedCalDate = today;
-  $('agDate').value = today;
-  $('planWeek').value = plusDays(mondayOf(today), 7);
-  updatePlanWeekNum();
-  $('tDate').value = today;
-  $('sDate').value = today;
-  $('reportStart').value = mondayOf(today);
-  $('reportEnd').value = plusDays(mondayOf(today), 6);
-  $('salaryMonth').value = ym;
-  $('cmpMonth').value = ym;
-  $('payMonth').value = ym;
+    const today = isoDate();
+    const ym = today.slice(0, 7);
+    selectedCalDate = today;
+    $('agDate').value = today;
+    $('planWeek').value = plusDays(mondayOf(today), 7);
+    updatePlanWeekNum();
+    $('tDate').value = today;
+    $('sDate').value = today;
+    $('reportStart').value = mondayOf(today);
+    $('reportEnd').value = plusDays(mondayOf(today), 6);
+    $('salaryMonth').value = ym;
+    $('cmpMonth').value = ym;
+    $('payMonth').value = ym;
 
-  setTimeEditMode(false);
-  routeDefaults19();
-  await autofillSiteCodeFromPlanningIfNeeded(true);
-  planTab('company');
-  payTab('forecast');
-  renderAll();
+    setTimeEditMode(false);
+    routeDefaults19();
+    await autofillSiteCodeFromPlanningIfNeeded(true);
+    if (seq !== initAppSeq) return;
+    planTab('company');
+    payTab('forecast');
+    renderAll();
 
-  const initialPlan = getPlanningForWeek(getSelectedWeekBounds().weekStartIso) || getLatestUploadedPlanning();
-  if (initialPlan) {
-    openPlanPdf(initialPlan.id, { scroll: false });
-  } else {
-    resetPlanViewer();
+    const initialPlan = getPlanningForWeek(getSelectedWeekBounds().weekStartIso) || getLatestUploadedPlanning();
+    if (initialPlan) {
+      openPlanPdf(initialPlan.id, { scroll: false });
+    } else {
+      resetPlanViewer();
+    }
+  } catch (err) {
+    if (seq !== initAppSeq) return;
+    console.error('Erreur lors du chargement de la session :', err);
+    alert(`Impossible de charger tes données pour le moment : ${err.message || err}`);
   }
 }
