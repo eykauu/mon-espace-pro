@@ -112,7 +112,11 @@
         </button>
         <button type="button" data-page="salary">
           <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 4 16 4 16 0V6M4 12v6c0 4 16 4 16 0v-6"/></svg>
-          Salaire
+          Salaires
+        </button>
+        <button type="button" data-page="travel">
+          <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg>
+          Déplacements
         </button>
         <button type="button" data-page="docs">
           <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h7l2 2 2-2h7v15h-7l-2 2-2-2H3zM12 7v15"/></svg>
@@ -120,7 +124,7 @@
         </button>
         <button type="button" data-page="admin">
           <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>
-          Administratif
+          Administratifs
         </button>
         <button type="button" data-page="reports">
           <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h7l2 3h9v10H3zM3 7V4h7l2 3h8v3"/></svg>
@@ -427,13 +431,13 @@
                 <div class="field">
                   <label>Type de service</label>
                   <select id="tType">
-                    <option>Nuit</option>
                     <option>Jour</option>
-                    <option>Samedi</option>
-                    <option>Dimanche / férié</option>
+                    <option>Nuit</option>
                     <option>Congé payé</option>
                     <option>Congé sans solde</option>
                     <option>Absence non rémunérée</option>
+                    <option>Samedi</option>
+                    <option>Dimanche / férié</option>
                   </select>
                 </div>
                 <div class="field">
@@ -451,6 +455,7 @@
                 <div class="actions" style="margin-bottom:10px;">
                   <button type="button" onclick="fillClassicDay()">☀ Journée classique (08:00–12:00 / 13:00–17:00)</button>
                   <button type="button" onclick="fillFridayShift()">☀ Vendredi (08:00–11:00)</button>
+                  <button type="button" id="fillClassicWeekBtn" onclick="fillClassicWeek()">☀ Semaine classique (Lun–Jeu + Ven)</button>
                 </div>
                 <div class="row">
                   <div class="field"><label>Matin · début</label><input type="time" id="amStart"></div>
@@ -704,6 +709,18 @@
             </div>
 
             <div class="card">
+              <h3>Historique des versements</h3>
+              <div id="cpPayments"></div>
+              <form id="cpPayForm" class="mt-12">
+                <div class="row">
+                  <div class="field"><label>Date de paiement</label><input type="date" id="cpPayDate" required></div>
+                  <div class="field"><label>Net versé (€)</label><input type="number" id="cpPayNet" min="0" step="0.01" required></div>
+                  <button type="submit" class="primary">Ajouter le versement</button>
+                </div>
+              </form>
+            </div>
+
+            <div class="card">
               <div class="panel-head" style="margin-bottom:10px;">
                 <h3 style="margin:0;">Simulateur CIBTP</h3>
                 <button type="button" id="cpSimRemainingBtn" onclick="simRemainingCibtp()">Simuler mes jours restants</button>
@@ -716,26 +733,59 @@
               </div>
               <div id="cpEstimate" class="result mt-12"></div>
             </div>
+          </div>
+        </section>
 
-            <div class="card">
-              <h3>Historique des versements</h3>
-              <div id="cpPayments"></div>
-              <form id="cpPayForm" class="mt-12">
-                <div class="row">
-                  <div class="field"><label>Date de paiement</label><input type="date" id="cpPayDate" required></div>
-                  <div class="field"><label>Net versé (€)</label><input type="number" id="cpPayNet" min="0" step="0.01" required></div>
-                  <button type="submit" class="primary">Ajouter le versement</button>
-                </div>
-              </form>
+        <!-- ================= PAGE : DÉPLACEMENT ================= -->
+        <section id="travel" class="page hidden">
+          <div class="section-title">
+            <h2>Déplacements</h2>
+            <div class="week-nav">
+              <button type="button" id="travelYearPrev" aria-label="Année précédente">‹</button>
+              <button type="button" id="travelYearNow" title="Revenir à l'année en cours"><span id="travelYearLabel">2026</span></button>
+              <button type="button" id="travelYearNext" aria-label="Année suivante">›</button>
             </div>
           </div>
+
+          <div class="grid-4">
+            <div class="kpi-card">
+              <span class="kpi-label">Total gîtes</span>
+              <div class="metric" id="depKpiGites">0,00 €</div>
+              <span class="kpi-sub" id="depKpiGitesSub">0 semaine en déplacement</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Salaires + CP</span>
+              <div class="metric" id="depKpiRev">0,00 €</div>
+              <span class="kpi-sub" id="depKpiRevSub">Salaires : 0,00 € · CP : 0,00 €</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Net après gîtes</span>
+              <div class="metric peach" id="depKpiNet">0,00 €</div>
+              <span class="kpi-sub" id="depKpiPctSub">Part des gîtes : —</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Bilan indemnités GD / gîtes</span>
+              <div class="metric peach" id="depKpiGd">0,00 €</div>
+              <span class="kpi-sub" id="depKpiGdSub">0 GD · 0,00 € − Gîtes</span>
+            </div>
+          </div>
+
+          <div class="card dep-bar-card">
+            <div class="dep-legend" id="depLegend" aria-label="Légende des statuts de semaine"></div>
+            <div class="dep-cp-history">
+              <span class="muted" id="depCpHistorySummary">Historique CP (0) : 0,00 €</span>
+              <div class="dep-cp-chips" id="depCpHistoryList"></div>
+              <button type="button" onclick="goToPage('salary'); payTab('cibtp');">＋ Versements CP</button>
+            </div>
+          </div>
+
+          <div id="depMonthsGrid" class="dep-months-grid"></div>
         </section>
 
         <!-- ================= PAGE : BIBLE TECHNIQUE ================= -->
         <section id="docs" class="page hidden">
           <div class="section-title">
             <h2>Bible technique</h2>
-            <span class="tag peach">Espace commun · DTS + ISF</span>
           </div>
 
           <div class="card">
@@ -834,7 +884,7 @@
 
         <!-- ================= PAGE : ADMINISTRATIF ================= -->
         <section id="admin" class="page hidden">
-          <div class="section-title"><h2>Administratif</h2></div>
+          <div class="section-title"><h2>Administratifs</h2></div>
 
           <div class="card">
             <h3>Congés et RTT</h3>
@@ -928,11 +978,22 @@
           <div class="section-title"><h2>Rapports et pointages</h2></div>
 
           <div class="card">
-            <div class="row">
-              <div class="field"><label>Du</label><input type="date" id="reportStart"></div>
-              <div class="field"><label>Au</label><input type="date" id="reportEnd"></div>
-              <button type="button" id="toggleReportAccessBtn" onclick="loadReportAccess()">Afficher les accès voies</button>
+            <div class="report-toolbar">
+              <div class="report-week-bar">
+                <div class="week-nav">
+                  <button type="button" id="reportWeekPrev" aria-label="Semaine précédente">‹</button>
+                  <button type="button" id="reportWeekNow" title="Revenir à la semaine actuelle">Semaine actuelle</button>
+                  <button type="button" id="reportWeekNext" aria-label="Semaine suivante">›</button>
+                </div>
+                <select id="reportWeekSelect" class="report-week-select" aria-label="Sélectionner une semaine"></select>
+              </div>
+              <div class="actions">
+                <button type="button" id="toggleReportAccessBtn" onclick="loadReportAccess()">Afficher les accès voies</button>
+              </div>
             </div>
+
+            <input type="hidden" id="reportStart">
+            <input type="hidden" id="reportEnd">
 
             <div id="reportAccessCard" class="result mt-16 hidden">
               <h3>Accès aux voies par intervention</h3>
@@ -948,11 +1009,51 @@
 
             <div class="actions mt-16">
               <button type="button" class="primary" onclick="preview31()">Visualiser mon rapport</button>
-              <button type="button" onclick="print31()">Imprimer / Enregistrer en PDF</button>
-              <button type="button" onclick="mail31()">Préparer le mail</button>
             </div>
 
-            <div id="reportPreview" class="result hidden mt-16" style="white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65;"></div>
+            <div id="reportEditorWrap" class="result hidden mt-16">
+              <div class="panel-head" style="margin-bottom:10px;">
+                <div>
+                  <div class="hero-kicker">TRAITEMENT DE TEXTE</div>
+                  <h3 style="margin:2px 0 0;">Édition du rapport</h3>
+                </div>
+                <div class="actions">
+                  <button type="button" onclick="resetReportEditor31()">↻ Régénérer depuis les pointages</button>
+                  <button type="button" onclick="print31()">Imprimer / Enregistrer en PDF</button>
+                  <button type="button" class="primary" onclick="mail31()">Préparer le mail</button>
+                </div>
+              </div>
+
+              <div class="rte-toolbar" role="toolbar" aria-label="Outils de mise en forme du rapport">
+                <button type="button" class="rte-btn" onmousedown="event.preventDefault()" onclick="rteCmd('undo')" title="Annuler">↶</button>
+                <button type="button" class="rte-btn" onmousedown="event.preventDefault()" onclick="rteCmd('redo')" title="Rétablir">↷</button>
+                <span class="rte-sep"></span>
+                <select class="rte-select" onchange="rteBlock(this.value); this.selectedIndex=0;" aria-label="Style de paragraphe">
+                  <option value="">Style…</option>
+                  <option value="P">Texte normal</option>
+                  <option value="H2">Titre section</option>
+                  <option value="H3">Sous-titre</option>
+                </select>
+                <span class="rte-sep"></span>
+                <button type="button" class="rte-btn" onmousedown="event.preventDefault()" onclick="rteCmd('bold')" title="Gras"><b>G</b></button>
+                <button type="button" class="rte-btn" onmousedown="event.preventDefault()" onclick="rteCmd('italic')" title="Italique"><i>I</i></button>
+                <button type="button" class="rte-btn" onmousedown="event.preventDefault()" onclick="rteCmd('underline')" title="Souligné"><u>S</u></button>
+                <button type="button" class="rte-btn" onmousedown="event.preventDefault()" onclick="rteCmd('strikeThrough')" title="Barré"><s>ab</s></button>
+                <span class="rte-sep"></span>
+                <button type="button" class="rte-btn" onmousedown="event.preventDefault()" onclick="rteCmd('insertUnorderedList')" title="Liste à puces">• Liste</button>
+                <button type="button" class="rte-btn" onmousedown="event.preventDefault()" onclick="rteCmd('insertOrderedList')" title="Liste numérotée">1. Liste</button>
+                <span class="rte-sep"></span>
+                <button type="button" class="rte-btn" onmousedown="event.preventDefault()" onclick="rteCmd('justifyLeft')" title="Aligner à gauche">≡←</button>
+                <button type="button" class="rte-btn" onmousedown="event.preventDefault()" onclick="rteCmd('justifyCenter')" title="Centrer">≡</button>
+                <button type="button" class="rte-btn" onmousedown="event.preventDefault()" onclick="rteCmd('justifyRight')" title="Aligner à droite">≡→</button>
+                <span class="rte-sep"></span>
+                <label class="rte-color" title="Couleur du texte">A<input type="color" value="#172334" onchange="rteCmd('foreColor', this.value)"></label>
+                <label class="rte-color" title="Surligner">▮<input type="color" value="#fde68a" onchange="rteCmd('hiliteColor', this.value)"></label>
+                <button type="button" class="rte-btn" onmousedown="event.preventDefault()" onclick="rteCmd('removeFormat')" title="Effacer la mise en forme">Tx</button>
+              </div>
+
+              <div id="reportPreview" class="rte-editor" contenteditable="true" spellcheck="true" aria-label="Contenu modifiable du rapport"></div>
+            </div>
 
             <div id="mailPanel31" class="result hidden mt-16">
               <h3>Aperçu du mail</h3>

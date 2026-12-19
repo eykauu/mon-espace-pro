@@ -34,6 +34,9 @@ let initAppSeq = 0;
 let weekOffset = 0;
 let annualOffset = 0;
 let cibtpYearOffset = 0;
+let travelYear = new Date().getFullYear();
+let travelSiteSeq = 0;
+const travelSaveQueues = new Map();
 let calOffset = 0;
 let calWeekMode = false;
 let calWeekOffset = 0;
@@ -568,6 +571,9 @@ function clearSessionState() {
   weekOffset = 0;
   annualOffset = 0;
   cibtpYearOffset = 0;
+  travelYear = new Date().getFullYear();
+  travelSiteSeq++;
+  travelSaveQueues.clear();
   calOffset = 0;
   calWeekMode = false;
   calWeekOffset = 0;
@@ -970,6 +976,9 @@ function renderPage(pageId) {
         cmpLoad();
       }
       break;
+    case 'travel':
+      renderTravel();
+      break;
     case 'docs':
       if (!sharedDocsLoaded) {
         if ($('docList')) $('docList').innerHTML = '<div class="empty">Chargement de la bible technique...</div>';
@@ -1021,6 +1030,7 @@ function renderAll(skipCmp = false) {
   renderCalendar();
   renderTimes();
   renderSalary();
+  if (!$('travel')?.classList.contains('hidden')) renderTravel();
   if (sharedDocsLoaded || !$('docs')?.classList.contains('hidden')) renderDocs();
   renderUploadedSignatureUI();
   renderAdminDocs();
@@ -1786,6 +1796,7 @@ on('planForm', 'submit', async (e) => {
     renderPlanPdfs();
     renderWeek();
     renderTimes();
+    if (!$('travel')?.classList.contains('hidden')) renderTravel();
     await autofillSiteCodeFromPlanningIfNeeded(true);
     await openPlanPdf(created.id, { scroll: true });
   } catch (err) {
@@ -1805,6 +1816,7 @@ on('refreshPlansBtn', 'click', async () => {
     renderPlanPdfs();
     renderWeek();
     renderTimes();
+    if (!$('travel')?.classList.contains('hidden')) renderTravel();
     await autofillSiteCodeFromPlanningIfNeeded(false);
     const targetPlan = getPlanningForWeek(getSelectedWeekBounds().weekStartIso) || getLatestUploadedPlanning();
     if (targetPlan && targetPlan.id !== currentPlanId) {
@@ -1974,6 +1986,7 @@ window.deleteSharedPlan = async (id) => {
     planSiteCache.clear();
     renderPlanPdfs();
     renderWeek();
+    if (!$('travel')?.classList.contains('hidden')) renderTravel();
     const targetPlan = getPlanningForWeek(getSelectedWeekBounds().weekStartIso) || getLatestUploadedPlanning();
     if (targetPlan) {
       await openPlanPdf(targetPlan.id, { scroll: false });
@@ -2761,6 +2774,104 @@ window.fillFridayShift = () => {
   syncPointage();
 };
 
+window.fillClassicWeek = async () => {
+  const btn = $('fillClassicWeekBtn');
+  const refDate = /^\d{4}-\d{2}-\d{2}$/.test($('tDate')?.value || '') ? $('tDate').value : isoDate();
+  const weekStart = mondayOf(refDate);
+  const days = [0, 1, 2, 3, 4].map((offset) => plusDays(weekStart, offset));
+
+  // Positionne le formulaire sur le lundi de la semaine concernée
+  $('tDate').value = weekStart;
+  $('tType').value = 'Jour';
+  $('amStart').value = '08:00';
+  $('amEnd').value = '12:00';
+  $('pmStart').value = '13:00';
+  $('pmEnd').value = '17:00';
+  $('gd21').checked = true;
+  $('meal21').checked = false;
+  $('tripMode201').value = 'out';
+  tripMode201();
+  await autofillSiteCodeFromPlanningIfNeeded(false);
+  syncPointage();
+
+  const conflicts = days.filter((d) => Boolean(findTimeByDate(d, editingTimeId)));
+
+  if (conflicts.length === 5) {
+    alert(`Tous les jours de la semaine du ${formatDateSlash(weekStart)} ont déjà un pointage.`);
+    return;
+  }
+
+  const msg = conflicts.length
+    ? `Enregistrer la semaine classique du ${formatDateSlash(weekStart)} au ${formatDateSlash(days[4])} (4 GD Lun–Jeu + 1 repas Ven) ?\n\n${conflicts.length} date(s) déjà pointée(s) seront ignorées (${conflicts.map(formatDateSlash).join(', ')}).`
+    : `Enregistrer la semaine classique du ${formatDateSlash(weekStart)} au ${formatDateSlash(days[4])} : 4 journées (08:00–12:00 / 13:00–17:00, GD, aller lundi) + 1 vendredi (08:00–11:00, repas + retour domicile) ?`;
+
+  if (!confirm(msg)) return;
+
+  if (btn) btn.disabled = true;
+  try {
+    const manualCode3 = $('tSiteCode')?.dataset.manualEdited === '1'
+      ? normalizeSiteCode3($('tSiteCode')?.value || '')
+      : '';
+
+    const entries = [];
+    for (let i = 0; i < days.length; i++) {
+      const date = days[i];
+      if (findTimeByDate(date, editingTimeId)) continue;
+
+      const isMonday = i === 0;
+      const isFriday = i === 4;
+      const tripDir = isMonday ? 'Aller chantier' : isFriday ? 'Retour domicile' : '';
+      const planMatch = await resolvePlanningMatchForDate(date);
+      const planCode3 = extractExactCode3(planMatch?.code3 || '');
+      const siteCode = manualCode3 || planCode3 || '';
+      const site = String(planMatch?.label || planMatch?.city || '').trim();
+
+      entries.push({
+        kind: 'time',
+        date,
+        type: 'Jour',
+        start: '08:00',
+        end: isFriday ? '11:00' : '17:00',
+        amStart: '08:00',
+        amEnd: isFriday ? '11:00' : '12:00',
+        pmStart: isFriday ? '' : '13:00',
+        pmEnd: isFriday ? '' : '17:00',
+        hours: isFriday ? 3 : 8,
+        overtimeHours: 0,
+        absenceHours: 0,
+        site,
+        siteCode,
+        gd21: !isFriday,
+        meal21: isFriday,
+        routeHours: 0,
+        routeDate201: tripDir ? date : '',
+        routeKind: 'unknown',
+        routeFrom: '',
+        routeTo19: '',
+        routeDirection19: tripDir,
+        routeActual19: null,
+        routeRole19: tripDir ? 'Conducteur' : '',
+        routeCrew19: false,
+        routeNote19: ''
+      });
+    }
+
+    if (!entries.length) return;
+
+    await importItemsBatch(entries, false);
+    items = await getAllItems();
+    resetTimeForm();
+    await autofillSiteCodeFromPlanningIfNeeded(true);
+    renderAll();
+    alert(`✓ ${entries.length} pointage(s) de semaine classique enregistré(s) (4 GD + 1 repas).`);
+  } catch (err) {
+    console.error(err);
+    alert(`Erreur lors de l'enregistrement de la semaine classique : ${err.message || err}`);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+};
+
 function syncPointage() {
   const x = pointageData();
   const rate = Number(settings.rate) || 0;
@@ -3400,13 +3511,30 @@ on('payImport', 'submit', async (e) => {
     }
 
     if (parsed.rate != null && parsed.rate > 0 && Math.abs(parsed.rate - Number(settings.rate)) >= 0.0005) {
-      const currentStr = Number(settings.rate).toFixed(4).replace('.', ',');
-      const newStr = parsed.rate.toFixed(4).replace('.', ',');
-      if (confirm(`Le bulletin indique un taux horaire brut de ${newStr} € (actuellement ${currentStr} € dans tes paramètres).\n\nSouhaites-tu actualiser ton taux horaire de référence ?`)) {
-        settings = { ...settings, rate: parsed.rate };
-        await saveSettingsToStorage(settings);
-        $('rate').value = settings.rate;
-        notes.push(`Taux horaire actualisé à ${newStr} €`);
+      const latestPayslipMonth = items
+        .filter((x) => x.kind === 'payslip' && /^\d{4}-\d{2}$/.test(String(x.month || '')))
+        .map((x) => x.month)
+        .sort()
+        .at(-1) || '';
+      const isOlderThanLatestSlip = Boolean(latestPayslipMonth && payMonth < latestPayslipMonth);
+      const isOlderLowerRate = payMonth < addMonths(isoDate().slice(0, 7), -1) && parsed.rate < Number(settings.rate);
+
+      if (!isOlderThanLatestSlip && !isOlderLowerRate) {
+        const currentStr = Number(settings.rate).toFixed(4).replace('.', ',');
+        const newStr = parsed.rate.toFixed(4).replace('.', ',');
+        if (confirm(`Le bulletin indique un taux horaire brut de ${newStr} € (actuellement ${currentStr} € dans tes paramètres).\n\nSouhaites-tu actualiser ton taux horaire de référence ?`)) {
+          settings = { ...settings, rate: parsed.rate };
+          await saveSettingsToStorage(settings);
+          $('rate').value = settings.rate;
+          notes.push(`Taux horaire actualisé à ${newStr} €`);
+        }
+      }
+    }
+
+    if (finalNet > 0) {
+      const existingDepMonths = items.filter((x) => x.kind === 'dep_month' && x.month === payMonth);
+      for (const depM of existingDepMonths) {
+        await deleteItem(depM.id).catch(() => {});
       }
     }
 
@@ -3547,9 +3675,12 @@ function parseBulletinLinesValues(lines, fallbackMonth = '') {
         for (let c = cells.length - 1; c >= 0; c--) {
           const cellNorm = normalizeText(cells[c]);
           const m = cellNorm.match(re);
-          if (!m || forbid.test(cellNorm)) continue;
-
+          if (!m) continue;
+          const beforeLabel = cellNorm.slice(0, m.index ?? 0).replace(/^.*\d\s*/, '').trim();
           const afterLabel = cellNorm.slice((m.index ?? 0) + m[0].length);
+          const afterLabelWords = afterLabel.split(/\d/)[0] || '';
+          if (forbid.test(`${beforeLabel} ${m[0]} ${afterLabelWords}`)) continue;
+
           const sameCellNums = extractMoneyNums(afterLabel).filter((n) => n > 0);
           if (sameCellNums.length) return sameCellNums[0];
 
@@ -4464,6 +4595,512 @@ function renderCibtp() {
 });
 
 /* =========================================
+   DÉPLACEMENT (GÎTES, STATUTS, CHANTIERS DU PLANNING & BILAN GD)
+   ========================================= */
+const DEP_STATUSES = [
+  { id: 'dep', label: 'Déplacement', short: 'Dépl.' },
+  { id: 'cp', label: 'Congé payé', short: 'Congé payé' },
+  { id: 'conge', label: 'Congé', short: 'Congé' },
+  { id: 'maladie', label: 'Maladie', short: 'Maladie' },
+  { id: 'regional', label: 'Régional', short: 'Régional' },
+  { id: 'mad', label: 'MAD', short: 'MAD' }
+];
+const DEP_ZERO_COST_STATUSES = new Set(['cp', 'conge', 'maladie', 'regional', 'mad']);
+
+function getIsoWeekNumber(isoStr) {
+  const d = new Date(`${isoStr}T12:00:00`);
+  if (isNaN(d)) return 0;
+  const target = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+  const dayNum = target.getUTCDay() || 7;
+  target.setUTCDate(target.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(target.getUTCFullYear(), 0, 1));
+  return Math.ceil((((target - yearStart) / 86400000) + 1) / 7);
+}
+
+function getIsoYearForDate(isoStr) {
+  const d = new Date(`${isoStr}T12:00:00`);
+  if (isNaN(d)) return 0;
+  const target = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+  const dayNum = target.getUTCDay() || 7;
+  target.setUTCDate(target.getUTCDate() + 4 - dayNum);
+  return target.getUTCFullYear();
+}
+
+function getYearMonthsWithIsoWeeks(year) {
+  const months = Array.from({ length: 12 }, (_, idx) => ({
+    monthIndex: idx,
+    ym: `${year}-${String(idx + 1).padStart(2, '0')}`,
+    label: monthOnlyLabelFR(`${year}-${String(idx + 1).padStart(2, '0')}`),
+    weeks: []
+  }));
+
+  let mon = mondayOf(`${year}-01-04`);
+  for (let guard = 0; guard < 56; guard++) {
+    const thu = plusDays(mon, 3);
+    const isoY = getIsoYearForDate(thu);
+    if (isoY > year) break;
+    if (isoY === year) {
+      const mIdx = Number(thu.slice(5, 7)) - 1;
+      months[mIdx].weeks.push({
+        weekNum: getIsoWeekNumber(thu),
+        weekStart: mon,
+        weekEnd: plusDays(mon, 6)
+      });
+    }
+    mon = plusDays(mon, 7);
+  }
+  return months;
+}
+
+function queueTravelSave(key, task) {
+  const prev = travelSaveQueues.get(key) || Promise.resolve();
+  const next = prev.catch(() => {}).then(task);
+  travelSaveQueues.set(key, next);
+  next.finally(() => {
+    if (travelSaveQueues.get(key) === next) travelSaveQueues.delete(key);
+  });
+  return next;
+}
+
+function getDepWeekItem(weekStart) {
+  return items.find((x) => x.kind === 'dep_week' && x.weekStart === weekStart) || null;
+}
+
+function getDepMonthItem(ym) {
+  return items.find((x) => x.kind === 'dep_month' && x.month === ym) || null;
+}
+
+function countWeekGdDays(weekStart, weekEnd) {
+  const dates = new Set();
+  for (const x of items) {
+    if (x.kind !== 'time' || !x.date || x.date < weekStart || x.date > weekEnd) continue;
+    if (canHaveIndemnities(x) && x.gd21 === true) dates.add(x.date);
+  }
+  return dates.size;
+}
+
+function detectAutoWeekStatus(weekStart, weekEnd) {
+  const hasCibtp = items.some((x) => {
+    if (x.kind !== 'cibtp' || !x.start || !x.end) return false;
+    const s = x.start > weekStart ? x.start : weekStart;
+    const e = x.end < weekEnd ? x.end : weekEnd;
+    if (s > e) return false;
+    return expandCibtpDates(s, e).length >= 3;
+  });
+  if (hasCibtp) return 'cp';
+
+  const weekTimes = items.filter((x) => x.kind === 'time' && x.date >= weekStart && x.date <= weekEnd);
+  if (!weekTimes.length) return 'dep';
+
+  if (weekTimes.every((x) => isPaidLeaveEntry(x))) return 'cp';
+  if (weekTimes.every((x) => isUnpaidLeaveEntry(x))) return 'conge';
+  if (weekTimes.every((x) => x.type === 'Maladie')) return 'maladie';
+
+  const worked = weekTimes.filter((x) => !isDeductibleAbsence(x) && Number(x.hours) > 0);
+  if (worked.length && worked.every((x) => x.gd21 !== true)) return 'regional';
+  return 'dep';
+}
+
+function resolveWeekState(week) {
+  const saved = getDepWeekItem(week.weekStart);
+  const status = saved?.status || detectAutoWeekStatus(week.weekStart, week.weekEnd);
+  const cost = saved && saved.cost != null && Number.isFinite(Number(saved.cost)) ? Number(saved.cost) : 0;
+  const hasExplicitCost = saved != null && saved.cost != null && saved.cost !== '';
+  const gdDays = countWeekGdDays(week.weekStart, week.weekEnd);
+  return { saved, status, cost, hasExplicitCost, gdDays };
+}
+
+function resolveMonthSalary(ym) {
+  const manual = getDepMonthItem(ym);
+  const hasManual = manual && manual.salary != null && manual.salary !== '' && Number.isFinite(Number(manual.salary));
+  const manualVal = hasManual ? Number(manual.salary) : 0;
+
+  const slips = items
+    .filter((x) => x.kind === 'payslip' && x.month === ym && Number(x.net) > 0)
+    .sort((a, b) => String(b.importedAt || b.createdAt || '').localeCompare(String(a.importedAt || a.createdAt || '')));
+  const slip = slips[0] || null;
+
+  if (hasManual && (manualVal > 0 || !slip)) {
+    return { amount: manualVal, source: 'manual', hasValue: true };
+  }
+  if (slip) {
+    return { amount: Number(slip.net), source: 'pdf', hasValue: true };
+  }
+  return { amount: 0, source: 'none', hasValue: false };
+}
+
+function resolveYearCp(year) {
+  const prefix = `${year}-`;
+  const payments = items
+    .filter((x) => x.kind === 'cppay16' && String(x.date || '').startsWith(prefix))
+    .sort((a, b) => safeCmp(b.date, a.date));
+  const autoSum = payments.reduce((n, x) => n + (Number(x.net) || 0), 0);
+  return {
+    amount: Math.round(autoSum * 100) / 100,
+    source: payments.length ? 'cibtp' : 'none',
+    hasValue: payments.length > 0,
+    payments
+  };
+}
+
+function formatPlanningMatchesCompact(matches) {
+  if (!matches || !matches.length) return '';
+  const seen = new Set();
+  const parts = [];
+  for (const m of matches) {
+    const city = String(m.city || '').trim();
+    const code3 = extractExactCode3(m.code3);
+    let label = '';
+    if (city && code3) label = `${city} · #${code3}`;
+    else if (city) label = city;
+    else if (code3) label = `#${code3}`;
+    if (!label) continue;
+    const key = normalizeText(label);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    parts.push(label);
+  }
+  return parts.join(' / ');
+}
+
+function formatFallbackWeekSiteFromPointages(weekStart, weekEnd) {
+  const seen = new Set();
+  const parts = [];
+  const rows = items.filter((x) => x.kind === 'time' && !isDeductibleAbsence(x) && x.date >= weekStart && x.date <= weekEnd);
+  for (const x of rows) {
+    const code3 = extractExactCode3(x.siteCode) || extractExactCode3(x.site);
+    const rawSite = String(x.site || '').trim();
+    const city = /^\d+$/.test(rawSite) ? '' : rawSite;
+    let label = '';
+    if (city && code3) label = `${city} · #${code3}`;
+    else if (city) label = city;
+    else if (code3) label = `#${code3}`;
+    if (!label) continue;
+    const key = normalizeText(label);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    parts.push(label);
+  }
+  return parts.join(' / ');
+}
+
+function getCachedOrFallbackWeekSite(weekStart, weekEnd) {
+  const plan = getPlanningForWeek(weekStart);
+  if (plan) {
+    const cacheKey = getPlanSiteCacheKey(plan);
+    if (cacheKey && planSiteCache.has(cacheKey)) {
+      const fromPlan = formatPlanningMatchesCompact(planSiteCache.get(cacheKey));
+      if (fromPlan) return fromPlan;
+    }
+  }
+  return formatFallbackWeekSiteFromPointages(weekStart, weekEnd);
+}
+
+async function hydrateTravelPlanningSites(year, seq) {
+  const months = getYearMonthsWithIsoWeeks(year);
+  for (const m of months) {
+    for (const w of m.weeks) {
+      if (seq !== travelSiteSeq) return;
+      const plan = getPlanningForWeek(w.weekStart);
+      if (!plan) continue;
+      const cacheKey = getPlanSiteCacheKey(plan);
+      if (cacheKey && planSiteCache.has(cacheKey)) continue;
+
+      const matches = await resolveUserSiteFromPlanning(plan);
+      if (seq !== travelSiteSeq) return;
+      const siteText = formatPlanningMatchesCompact(matches) || formatFallbackWeekSiteFromPointages(w.weekStart, w.weekEnd);
+      const el = document.querySelector(`[data-dep-site="${w.weekStart}"]`);
+      if (el) {
+        el.textContent = siteText;
+        el.title = siteText;
+      }
+    }
+  }
+}
+
+function updateTravelSummaries(year) {
+  const months = getYearMonthsWithIsoWeeks(year);
+  const gdRateVal = Number(settings.gdRate) || 84;
+  const statusCounts = Object.fromEntries(DEP_STATUSES.map((s) => [s.id, 0]));
+
+  let yearGites = 0;
+  let yearSalaries = 0;
+  let yearGdDays = 0;
+
+  for (const m of months) {
+    let mGites = 0;
+    let mGdDays = 0;
+    for (const w of m.weeks) {
+      const st = resolveWeekState(w);
+      mGites += st.cost;
+      mGdDays += st.gdDays;
+      statusCounts[st.status] = (statusCounts[st.status] || 0) + 1;
+    }
+    const sal = resolveMonthSalary(m.ym);
+    const mGdAmount = mGdDays * gdRateVal;
+    const mGdBalance = mGdAmount - mGites;
+    const mPct = sal.amount > 0 ? (mGites / sal.amount) * 100 : null;
+
+    yearGites += mGites;
+    yearSalaries += sal.amount;
+    yearGdDays += mGdDays;
+
+    const badgeEl = $(`depMonthPctBadge_${m.ym}`);
+    if (badgeEl) {
+      badgeEl.textContent = mPct != null ? `${mPct.toLocaleString('fr-FR', { maximumFractionDigits: 1 })} %` : '—';
+    }
+    const totEl = $(`depMonthTotal_${m.ym}`);
+    if (totEl) totEl.textContent = money(mGites);
+
+    const gdEl = $(`depMonthGd_${m.ym}`);
+    if (gdEl) {
+      if (mGdDays > 0 || mGites > 0) {
+        gdEl.textContent = `${signedMoney(mGdBalance)} · ${mGdDays} GD`;
+        gdEl.style.color = mGdBalance < 0 ? 'var(--danger-txt)' : 'var(--peach)';
+      } else {
+        gdEl.textContent = '—';
+        gdEl.style.color = 'var(--muted)';
+      }
+    }
+  }
+
+  const cp = resolveYearCp(year);
+  const totalRev = yearSalaries + cp.amount;
+  const netAfterGites = totalRev - yearGites;
+  const yearPct = yearSalaries > 0 ? (yearGites / yearSalaries) * 100 : null;
+  const yearGdAmount = yearGdDays * gdRateVal;
+  const yearGdBalance = yearGdAmount - yearGites;
+
+  if ($('depCpHistorySummary')) {
+    $('depCpHistorySummary').textContent = `Historique CP (${cp.payments.length}) : ${money(cp.amount)}`;
+  }
+  if ($('depCpHistoryList')) {
+    $('depCpHistoryList').innerHTML = cp.payments.length
+      ? cp.payments.map((p) => `
+          <span class="dep-cp-chip">${esc(formatDateSlash(p.date))} · ${money(p.net)}</span>
+        `).join('')
+      : '<span class="muted" style="font-size:12px;">Aucun versement</span>';
+  }
+
+  if ($('travelYearLabel')) $('travelYearLabel').textContent = String(year);
+  if ($('depKpiGites')) $('depKpiGites').textContent = money(yearGites);
+  if ($('depKpiGitesSub')) {
+    const depWeeks = statusCounts.dep || 0;
+    $('depKpiGitesSub').textContent = `${depWeeks} semaine${depWeeks > 1 ? 's' : ''} en déplacement`;
+  }
+  if ($('depKpiRev')) $('depKpiRev').textContent = money(totalRev);
+  if ($('depKpiRevSub')) {
+    $('depKpiRevSub').textContent = `Salaires : ${money(yearSalaries)} · CP : ${money(cp.amount)}`;
+  }
+  if ($('depKpiNet')) $('depKpiNet').textContent = money(netAfterGites);
+  if ($('depKpiPctSub')) {
+    $('depKpiPctSub').textContent = yearPct != null
+      ? `Part des gîtes : ${yearPct.toLocaleString('fr-FR', { maximumFractionDigits: 1 })} % des salaires`
+      : 'Part des gîtes : —';
+  }
+  if ($('depKpiGd')) {
+    $('depKpiGd').textContent = (yearGdDays > 0 || yearGites > 0) ? signedMoney(yearGdBalance) : money(0);
+    $('depKpiGd').style.color = yearGdBalance < 0 ? 'var(--danger-txt)' : '';
+  }
+  if ($('depKpiGdSub')) {
+    $('depKpiGdSub').textContent = `${yearGdDays} GD · ${money(yearGdAmount)} − Gîtes`;
+  }
+
+  if ($('depLegend')) {
+    $('depLegend').innerHTML = DEP_STATUSES.map((s) => `
+      <span class="dep-pill">
+        <span class="dep-dot dep-dot-${s.id}"></span>
+        ${esc(s.label)} <small class="muted">${statusCounts[s.id] || 0}</small>
+      </span>
+    `).join('');
+  }
+}
+
+function renderTravel() {
+  const grid = $('depMonthsGrid');
+  if (!grid) return;
+
+  const year = travelYear;
+  const months = getYearMonthsWithIsoWeeks(year);
+
+  grid.innerHTML = months.map((m) => {
+    const sal = resolveMonthSalary(m.ym);
+    const salInputVal = sal.hasValue ? String(sal.amount) : '';
+    const weeksHtml = m.weeks.map((w) => {
+      const st = resolveWeekState(w);
+      const siteText = getCachedOrFallbackWeekSite(w.weekStart, w.weekEnd);
+      const costVal = st.hasExplicitCost ? String(st.cost) : (st.cost > 0 ? String(st.cost) : '');
+      return `
+        <div class="dep-week-row dep-status-${esc(st.status)}" data-dep-row="${esc(w.weekStart)}">
+          <div class="dep-week-meta">
+            <span class="dep-week-num">S${w.weekNum}</span>
+            <span class="dep-week-site" data-dep-site="${esc(w.weekStart)}" title="${esc(siteText)}">${esc(siteText)}</span>
+          </div>
+          <div class="dep-week-controls">
+            <select class="dep-status-select" aria-label="Statut semaine ${w.weekNum}" onchange="onDepWeekStatusChange(${jsArg(w.weekStart)}, this.value)">
+              ${DEP_STATUSES.map((opt) => `<option value="${opt.id}" ${opt.id === st.status ? 'selected' : ''}>${esc(opt.short)}</option>`).join('')}
+            </select>
+            <div class="dep-cost-wrap">
+              <input type="number" class="dep-cost-input" data-dep-cost="${esc(w.weekStart)}" step="0.01" min="0" value="${esc(costVal)}" placeholder="0" aria-label="Prix gîte semaine ${w.weekNum}" onchange="onDepWeekCostChange(${jsArg(w.weekStart)}, this.value)">
+              <span class="dep-cost-unit">€</span>
+            </div>
+          </div>
+        </div>`;
+    }).join('');
+
+    return `
+      <article class="card dep-month-card">
+        <div class="dep-month-head">
+          <h3>${esc(m.label)}</h3>
+          <span class="tag peach" id="depMonthPctBadge_${esc(m.ym)}">—</span>
+        </div>
+        <div class="dep-weeks-list">${weeksHtml}</div>
+        <div class="dep-month-foot">
+          <div class="dep-foot-line">
+            <span class="muted">Total gîtes</span>
+            <strong id="depMonthTotal_${esc(m.ym)}">0,00 €</strong>
+          </div>
+          <div class="dep-foot-line">
+            <span class="muted">Salaire net</span>
+            <span class="dep-sal-wrap">
+              <span class="dep-pdf-tag${sal.source === 'pdf' ? '' : ' hidden'}" id="depMonthPdfTag_${esc(m.ym)}" title="Issu du bulletin PDF">PDF</span>
+              <input type="number" class="dep-sal-input" data-dep-sal="${esc(m.ym)}" step="0.01" min="0" value="${esc(salInputVal)}" placeholder="Bulletin / €" aria-label="Salaire net ${esc(m.label)}" onchange="onDepMonthSalaryChange(${jsArg(m.ym)}, this.value)">
+            </span>
+          </div>
+          <div class="dep-foot-line">
+            <span class="muted">Indemnités GD − Gîtes</span>
+            <strong id="depMonthGd_${esc(m.ym)}" class="muted">—</strong>
+          </div>
+        </div>
+      </article>`;
+  }).join('');
+
+  updateTravelSummaries(year);
+
+  const seq = ++travelSiteSeq;
+  hydrateTravelPlanningSites(year, seq);
+}
+
+window.onDepWeekStatusChange = (weekStart, newStatus) => {
+  const rowEl = document.querySelector(`[data-dep-row="${weekStart}"]`);
+  if (rowEl) {
+    DEP_STATUSES.forEach((s) => rowEl.classList.remove(`dep-status-${s.id}`));
+    rowEl.classList.add(`dep-status-${newStatus}`);
+  }
+  const costInput = document.querySelector(`[data-dep-cost="${weekStart}"]`);
+  const existing = getDepWeekItem(weekStart);
+  let nextCost = existing && existing.cost != null ? Number(existing.cost) : 0;
+
+  if (DEP_ZERO_COST_STATUSES.has(newStatus)) {
+    nextCost = 0;
+    if (costInput) costInput.value = '0';
+  }
+
+  const payload = { kind: 'dep_week', weekStart, status: newStatus, cost: nextCost };
+  if (existing) {
+    Object.assign(existing, payload);
+  } else {
+    items.push({ id: `__pending_dep_${weekStart}`, ...payload });
+  }
+  updateTravelSummaries(travelYear);
+
+  queueTravelSave(`week:${weekStart}`, async () => {
+    const cur = getDepWeekItem(weekStart);
+    if (cur && !String(cur.id).startsWith('__pending_dep_')) {
+      await updateItem(cur.id, payload);
+    } else {
+      const realId = await saveItem(payload);
+      if (cur) cur.id = realId;
+    }
+  }).catch((err) => {
+    console.error(err);
+    alert(`Erreur lors de l'enregistrement de la semaine : ${err.message || err}`);
+  });
+};
+
+window.onDepWeekCostChange = (weekStart, rawVal) => {
+  const trimmed = String(rawVal ?? '').trim();
+  const parsed = trimmed === '' ? null : Math.max(0, parseDecimal(trimmed, 0));
+  const existing = getDepWeekItem(weekStart);
+  const weekEnd = plusDays(weekStart, 6);
+  const curStatus = existing?.status || detectAutoWeekStatus(weekStart, weekEnd);
+  const payload = { kind: 'dep_week', weekStart, status: curStatus, cost: parsed };
+
+  if (existing) {
+    Object.assign(existing, payload);
+  } else {
+    items.push({ id: `__pending_dep_${weekStart}`, ...payload });
+  }
+  updateTravelSummaries(travelYear);
+
+  queueTravelSave(`week:${weekStart}`, async () => {
+    const cur = getDepWeekItem(weekStart);
+    if (cur && !String(cur.id).startsWith('__pending_dep_')) {
+      await updateItem(cur.id, payload);
+    } else {
+      const realId = await saveItem(payload);
+      if (cur) cur.id = realId;
+    }
+  }).catch((err) => {
+    console.error(err);
+    alert(`Erreur lors de l'enregistrement du gîte : ${err.message || err}`);
+  });
+};
+
+window.onDepMonthSalaryChange = (ym, rawVal) => {
+  const trimmed = String(rawVal ?? '').trim();
+  const existing = getDepMonthItem(ym);
+  const pdfTag = $(`depMonthPdfTag_${ym}`);
+  const salInput = document.querySelector(`[data-dep-sal="${ym}"]`);
+
+  if (trimmed === '') {
+    if (existing) {
+      const delId = existing.id;
+      items = items.filter((x) => x !== existing);
+      if (!String(delId).startsWith('__pending_dep_')) {
+        queueTravelSave(`month:${ym}`, () => deleteItem(delId)).catch(console.error);
+      }
+    }
+    const resolved = resolveMonthSalary(ym);
+    if (pdfTag) pdfTag.classList.toggle('hidden', resolved.source !== 'pdf');
+    if (salInput) salInput.value = resolved.source === 'pdf' ? String(resolved.amount) : '';
+    updateTravelSummaries(travelYear);
+    return;
+  }
+
+  const salary = Math.max(0, parseDecimal(trimmed, 0));
+  const payload = { kind: 'dep_month', month: ym, salary };
+  if (existing) {
+    Object.assign(existing, payload);
+  } else {
+    items.push({ id: `__pending_dep_m_${ym}`, ...payload });
+  }
+  if (pdfTag) pdfTag.classList.add('hidden');
+  updateTravelSummaries(travelYear);
+
+  queueTravelSave(`month:${ym}`, async () => {
+    const cur = getDepMonthItem(ym);
+    if (cur && !String(cur.id).startsWith('__pending_dep_m_')) {
+      await updateItem(cur.id, payload);
+    } else {
+      const realId = await saveItem(payload);
+      if (cur) cur.id = realId;
+    }
+  }).catch((err) => {
+    console.error(err);
+    alert(`Erreur lors de l'enregistrement du salaire : ${err.message || err}`);
+  });
+};
+
+on('travelYearPrev', 'click', () => { travelYear--; renderTravel(); });
+on('travelYearNext', 'click', () => { travelYear++; renderTravel(); });
+on('travelYearNow', 'click', () => { travelYear = new Date().getFullYear(); renderTravel(); });
+on('depMonthsGrid', 'wheel', (e) => {
+  if (e.target.matches('input[type="number"]') && document.activeElement === e.target) {
+    e.target.blur();
+  }
+});
+/* =========================================
    BIBLE TECHNIQUE COMMUNE (ADMINS PUBLIENT, TOUS CONSULTENT)
    ========================================= */
 async function ensureSharedDocsLoaded(force = false) {
@@ -4968,14 +5605,47 @@ function findBestMatch(doc, q, terms) {
   return null;
 }
 
+function docSortKey(doc) {
+  const raw = `${doc.ref || ''} ${doc.title || ''}`.trim();
+  const m = raw.match(/\b(?:DTS|ISF)\s*[-–—:/]?\s*(16\s*[ab]|18|15|14|13|11|10|[13456789t]|\d+[a-z]?)\b/i);
+  if (!m) {
+    return { group: 2, num: 9999, suffix: normalizeText(raw) };
+  }
+  const token = m[1].replace(/\s+/g, '').toUpperCase();
+  if (token === 'T') {
+    return { group: 1, num: 0, suffix: '' };
+  }
+  const parts = token.match(/^(\d+)([A-Z]*)$/);
+  return {
+    group: 0,
+    num: parts ? Number(parts[1]) : 9999,
+    suffix: parts ? parts[2] : token
+  };
+}
+
+function compareDocsNatural(a, b) {
+  const ka = docSortKey(a);
+  const kb = docSortKey(b);
+  if (ka.group !== kb.group) return ka.group - kb.group;
+  if (ka.num !== kb.num) return ka.num - kb.num;
+  if (ka.suffix !== kb.suffix) return ka.suffix.localeCompare(kb.suffix, 'fr');
+  return String(a.ref || a.title || '').localeCompare(String(b.ref || b.title || ''), 'fr', { numeric: true });
+}
+
 function renderDocs() {
   const admin = isAdmin();
   $('docCountBadge').textContent = sharedDocs.length;
-  $('docList').innerHTML = sharedDocs.length
-    ? sharedDocs.map((x) => `
+  const sortedDocs = [...sharedDocs].sort(compareDocsNatural);
+  $('docList').innerHTML = sortedDocs.length
+    ? sortedDocs.map((x) => {
+        const refClean = String(x.ref || '').trim();
+        const prefix = (!x.type || new RegExp(`^${x.type}\\b`, 'i').test(refClean))
+          ? refClean
+          : `${x.type} · ${refClean}`;
+        return `
         <div class="result" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
           <div>
-            <b>${esc(x.type)} · ${esc(x.ref)}</b> — ${esc(x.title)}
+            <b>${esc(prefix)}</b> — ${esc(x.title)}
             ${x.keys ? `<br><small class="muted">${esc(x.keys)}</small>` : ''}
             ${x.publishedBy ? `<br><small class="muted">Publié par ${esc(x.publishedBy)}</small>` : ''}
           </div>
@@ -4984,7 +5654,8 @@ function renderDocs() {
             ${x.hasPdf || x.fileName ? `<button type="button" onclick="downloadSharedDoc(${jsArg(x.id)})">Télécharger</button>` : ''}
             ${admin ? `<button type="button" class="danger" onclick="deleteSharedDocEntry(${jsArg(x.id)})">Supprimer</button>` : ''}
           </div>
-        </div>`).join('')
+        </div>`;
+      }).join('')
     : '<div class="empty">Aucun document publié dans la bible technique pour le moment.</div>';
   searchDocs();
 }
@@ -5532,6 +6203,72 @@ window.saveTrackAccess = async (id) => {
   }
 };
 
+function getIsoWeekKey(dateStr) {
+  if (!dateStr) return '';
+  const d = new Date(`${dateStr}T12:00:00`);
+  if (isNaN(d)) return '';
+  const target = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+  const dayNum = target.getUTCDay() || 7;
+  target.setUTCDate(target.getUTCDate() + 4 - dayNum);
+  const isoYear = target.getUTCFullYear();
+  const yearStart = new Date(Date.UTC(isoYear, 0, 1));
+  const weekNo = Math.ceil((((target - yearStart) / 86400000) + 1) / 7);
+  return `${isoYear}-W${String(weekNo).padStart(2, '0')}`;
+}
+
+function mondayFromIsoWeekKey(weekKey) {
+  const m = String(weekKey || '').match(/^(\d{4})-W(\d{2})$/);
+  if (!m) return '';
+  const year = Number(m[1]);
+  const week = Number(m[2]);
+  const jan4 = new Date(Date.UTC(year, 0, 4));
+  const jan4Day = jan4.getUTCDay() || 7;
+  const mon1 = new Date(jan4);
+  mon1.setUTCDate(jan4.getUTCDate() - (jan4Day - 1) + (week - 1) * 7);
+  return isoDate(mon1);
+}
+
+function collectKnownReportWeekStarts() {
+  const set = new Set([mondayOf(isoDate())]);
+  items.forEach((x) => {
+    if (x.kind === 'time' && x.date) set.add(mondayOf(x.date));
+    if (x.kind === 'site' && x.date) set.add(mondayOf(x.date));
+  });
+  sharedPlannings.forEach((p) => {
+    if (p.weekStart) set.add(mondayOf(p.weekStart));
+  });
+  return [...set].sort((a, b) => safeCmp(b, a));
+}
+
+function populateReportWeekSelect(selectedStart) {
+  const sel = $('reportWeekSelect');
+  if (!sel) return;
+  const mon = mondayOf(selectedStart || isoDate());
+  const weeks = collectKnownReportWeekStarts();
+  if (!weeks.includes(mon)) weeks.unshift(mon);
+  weeks.sort((a, b) => safeCmp(b, a));
+
+  sel.innerHTML = weeks.map((wkStart) => {
+    const wkEnd = plusDays(wkStart, 6);
+    const key = getIsoWeekKey(plusDays(wkStart, 3));
+    const num = key.split('-W')[1] || '';
+    const yr = key.split('-')[0] || '';
+    return `<option value="${esc(wkStart)}" ${wkStart === mon ? 'selected' : ''}>Semaine ${esc(num)} (${esc(yr)}) · ${esc(formatDateSlash(wkStart))} – ${esc(formatDateSlash(wkEnd))}</option>`;
+  }).join('');
+}
+
+function applyReportWeek(weekStartIso, syncSelect = true) {
+  const mon = mondayOf(weekStartIso || isoDate());
+  const sun = plusDays(mon, 6);
+  if ($('reportStart')) $('reportStart').value = mon;
+  if ($('reportEnd')) $('reportEnd').value = sun;
+  if (syncSelect) populateReportWeekSelect(mon);
+  isReportAccessOpen = false;
+  if ($('reportAccessCard')) $('reportAccessCard').classList.add('hidden');
+  if ($('toggleReportAccessBtn')) $('toggleReportAccessBtn').textContent = 'Afficher les accès voies';
+  listDaily29();
+}
+
 function listDaily29() {
   const a = $('reportStart').value, b = $('reportEnd').value;
   const t = items.filter((x) =>
@@ -5560,7 +6297,18 @@ function listDaily29() {
       }).join('')
     : '<p class="muted">Aucun pointage travaillé sur cette période.</p>';
 }
+on('reportWeekSelect', 'change', (e) => applyReportWeek(e.target.value, false));
+on('reportWeekPrev', 'click', () => applyReportWeek(plusDays($('reportStart')?.value || isoDate(), -7)));
+on('reportWeekNext', 'click', () => applyReportWeek(plusDays($('reportStart')?.value || isoDate(), 7)));
+on('reportWeekNow', 'click', () => applyReportWeek(isoDate()));
+
 ['reportStart', 'reportEnd'].forEach((id) => on(id, 'change', () => {
+  const s = $('reportStart')?.value;
+  const e = $('reportEnd')?.value;
+  if ($('reportWeekDates') && s && e) {
+    $('reportWeekDates').textContent = `${formatDateSlash(s)} → ${formatDateSlash(e)}`;
+  }
+  if (s) populateReportWeekSelect(s);
   isReportAccessOpen = false;
   if ($('reportAccessCard')) $('reportAccessCard').classList.add('hidden');
   if ($('toggleReportAccessBtn')) $('toggleReportAccessBtn').textContent = 'Afficher les accès voies';
@@ -5666,9 +6414,36 @@ window.saveDaily29 = async (id) => {
   }
 };
 
-function build31() {
+let reportEditedManually31 = false;
+
+window.rteCmd = (cmd, val = null) => {
+  const ed = $('reportPreview');
+  if (!ed) return;
+  ed.focus();
+  try {
+    document.execCommand('styleWithCSS', false, true);
+  } catch {}
+  document.execCommand(cmd, false, val);
+  reportEditedManually31 = true;
+};
+
+window.rteBlock = (tag) => {
+  if (!tag) return;
+  rteCmd('formatBlock', tag);
+};
+
+on('reportPreview', 'input', () => {
+  reportEditedManually31 = true;
+});
+
+function build31(forceRegenerate = false) {
   const a = $('reportStart').value, b = $('reportEnd').value;
   if (!a || !b || a > b) { alert('Sélectionne une période valide.'); return null; }
+
+  const wrap = $('reportEditorWrap') || $('reportPreview');
+  const ed = $('reportPreview');
+  const filesBox = $('reportFiles');
+
   const t = items.filter((x) =>
     x.kind === 'time' &&
     (!isDeductibleAbsence(x) || isUnpaidAbsenceOnly(x)) &&
@@ -5678,66 +6453,104 @@ function build31() {
   ).sort((x, y) => safeCmp(x.date, y.date));
 
   const f = items.filter((x) => x.kind === 'site' && x.date >= a && x.date <= b && ['ARF', 'Photo chantier'].includes(x.type));
-  const days = new Set(t.filter((x) => !isUnpaidAbsenceOnly(x) && Number(x.hours) > 0).map((x) => x.date)).size;
-  const absentCount = new Set(t.filter((x) => isUnpaidAbsenceOnly(x)).map((x) => x.date)).size;
-  const lines = [`Période : ${dateFR(a)} au ${dateFR(b)}`, `Jours travaillés : ${days}${absentCount ? ` · Absents : ${absentCount} j` : ''}`, '', '1. POINTAGES'];
-  t.forEach((x) => {
-    const siteLbl = formatSiteDisplay(x);
-    if (isUnpaidAbsenceOnly(x)) {
-      const ah = getAbsenceHours(x);
-      lines.push(`${dateFR(x.date)} — ${siteLbl} — Absent (${hoursLabel(ah)})${x.note ? ' — ' + x.note : ''}`);
-      return;
-    }
-    const slots = (x.amStart || x.pmStart) ? [[x.amStart, x.amEnd], [x.pmStart, x.pmEnd]] : [[x.start, x.end]];
-    lines.push(`${dateFR(x.date)} — ${siteLbl} — ${x.type} | ${slots.filter((z) => z[0] && z[1]).map((z) => z.join('–')).join(' / ')} | Travail : ${hoursLabel(Number(x.hours) || 0)} | Route : ${hoursLabel(Number(x.routeHours) || 0)}`);
-  });
-  lines.push(`Total travail : ${hoursLabel(t.filter((x) => !isUnpaidAbsenceOnly(x)).reduce((n, x) => n + (Number(x.hours) || 0), 0))}`, `Total route : ${hoursLabel(t.filter((x) => !isUnpaidAbsenceOnly(x)).reduce((n, x) => n + (Number(x.routeHours) || 0), 0))}`, '', '2. RAPPORTS D’INTERVENTION');
-  const latest = new Map();
-  t.filter((x) => isUnpaidAbsenceOnly(x) || Number(x.hours) > 0).forEach((x) => {
-    const siteLbl = formatSiteDisplay(x);
-    if (isUnpaidAbsenceOnly(x)) {
-      lines.push('', `${dateFR(x.date)} — ${siteLbl} — Absent (${hoursLabel(getAbsenceHours(x))})`);
-      if (x.note) lines.push(`Observations : ${x.note}`);
-      return;
-    }
-    lines.push('', `${dateFR(x.date)} — ${siteLbl}`);
-    const rs = installations30(x);
-    if (!rs.length) lines.push('Rapport non renseigné.');
-    rs.forEach((r) => {
-      lines.push(`Installation : ${r.scope}${r.ref ? ' — ' + r.ref : ''}`, `Travaux : ${(r.tasks || []).join(', ') || 'Non renseignés'}`);
-      if (r.pct != null) {
-        lines.push(`Avancement global : ${r.pct} %`);
-        latest.set(`${siteLbl}|${r.scope}|${r.ref}`, { siteLbl, x, r });
-      }
-      if (r.note) lines.push(`Observations : ${r.note}`);
-    });
-    if (x.trackStart && x.trackEnd) lines.push(`Accès voies : ${x.trackStart}–${x.trackEnd}`);
-  });
-  if (latest.size) {
-    lines.push('', '3. DERNIERS AVANCEMENTS');
-    for (const { siteLbl, x, r } of latest.values()) lines.push(`${siteLbl} — ${r.scope} ${r.ref || ''} : ${r.pct} % (${formatDateSlash(x.date)})`);
+
+  if (filesBox) {
+    filesBox.innerHTML = f.length
+      ? f.map((x) => `<div class="result" style="display:flex;justify-content:space-between;align-items:center;"><span>${esc(formatDateSlash(x.date))} · ${esc(x.fileName || x.name)}</span>${x.fileName ? `<button type="button" onclick="exportLocalFile(${jsArg(x.id)})">Exporter</button>` : ''}</div>`).join('')
+      : '<p class="muted">Aucune ARF datée sur cette période.</p>';
   }
-  lines.push('', `Pièces à joindre : ${f.map((x) => `${formatDateSlash(x.date)} — ${x.fileName || x.name}`).join('; ') || 'Aucune pièce enregistrée'}`);
 
-  $('reportFiles').innerHTML = f.length
-    ? f.map((x) => `<div class="result" style="display:flex;justify-content:space-between;align-items:center;"><span>${esc(formatDateSlash(x.date))} · ${esc(x.fileName || x.name)}</span>${x.fileName ? `<button type="button" onclick="exportLocalFile(${jsArg(x.id)})">Exporter</button>` : ''}</div>`).join('')
-    : '<p class="muted">Aucune ARF datée sur cette période.</p>';
+  const periodKey = `${a}|${b}`;
+  const shouldBuildHtml = forceRegenerate || !reportEditedManually31 || ed?.dataset.periodKey !== periodKey || !ed?.innerHTML.trim();
 
-  const body = lines.join('\n');
-  $('reportPreview').textContent = body;
-  $('reportPreview').classList.remove('hidden');
-  return { body, a, b };
+  if (shouldBuildHtml && ed) {
+    const days = new Set(t.filter((x) => !isUnpaidAbsenceOnly(x) && Number(x.hours) > 0).map((x) => x.date)).size;
+    const absentCount = new Set(t.filter((x) => isUnpaidAbsenceOnly(x)).map((x) => x.date)).size;
+    const totalWork = hoursLabel(t.filter((x) => !isUnpaidAbsenceOnly(x)).reduce((n, x) => n + (Number(x.hours) || 0), 0));
+    const totalRoute = hoursLabel(t.filter((x) => !isUnpaidAbsenceOnly(x)).reduce((n, x) => n + (Number(x.routeHours) || 0), 0));
+
+    const pointageLines = t.map((x) => {
+      const siteLbl = formatSiteDisplay(x);
+      if (isUnpaidAbsenceOnly(x)) {
+        const ah = getAbsenceHours(x);
+        return `<li><b>${esc(dateFR(x.date))}</b> — ${esc(siteLbl)} — Absent (${esc(hoursLabel(ah))})${x.note ? ' — ' + esc(x.note) : ''}</li>`;
+      }
+      const slots = (x.amStart || x.pmStart) ? [[x.amStart, x.amEnd], [x.pmStart, x.pmEnd]] : [[x.start, x.end]];
+      const slotStr = slots.filter((z) => z[0] && z[1]).map((z) => z.join('–')).join(' / ');
+      return `<li><b>${esc(dateFR(x.date))}</b> — ${esc(siteLbl)} — ${esc(x.type)} | ${esc(slotStr)} | Travail : ${esc(hoursLabel(Number(x.hours) || 0))} | Route : ${esc(hoursLabel(Number(x.routeHours) || 0))}</li>`;
+    }).join('');
+
+    const latest = new Map();
+    const interBlocks = t.filter((x) => isUnpaidAbsenceOnly(x) || Number(x.hours) > 0).map((x) => {
+      const siteLbl = formatSiteDisplay(x);
+      if (isUnpaidAbsenceOnly(x)) {
+        return `<h3>${esc(dateFR(x.date))} — ${esc(siteLbl)} — Absent (${esc(hoursLabel(getAbsenceHours(x)))})</h3>${x.note ? `<p>Observations : ${esc(x.note)}</p>` : ''}`;
+      }
+      const rs = installations30(x);
+      const instHtml = rs.length
+        ? rs.map((r) => {
+            if (r.pct != null) latest.set(`${siteLbl}|${r.scope}|${r.ref}`, { siteLbl, x, r });
+            return `<ul>
+              <li>Installation : ${esc(r.scope)}${r.ref ? ' — ' + esc(r.ref) : ''}</li>
+              <li>Travaux : ${esc((r.tasks || []).join(', ') || 'Non renseignés')}</li>
+              ${r.pct != null ? `<li>Avancement global : ${esc(r.pct)} %</li>` : ''}
+              ${r.note ? `<li>Observations : ${esc(r.note)}</li>` : ''}
+            </ul>`;
+          }).join('')
+        : '<p>Rapport non renseigné.</p>';
+      return `<h3>${esc(dateFR(x.date))} — ${esc(siteLbl)}</h3>${instHtml}${x.trackStart && x.trackEnd ? `<p>Accès voies : ${esc(x.trackStart)}–${esc(x.trackEnd)}</p>` : ''}`;
+    }).join('');
+
+    const lastAdv = latest.size
+      ? `<h2>3. Derniers avancements</h2><ul>${[...latest.values()].map(({ siteLbl, x, r }) => `<li>${esc(siteLbl)} — ${esc(r.scope)} ${esc(r.ref || '')} : ${esc(r.pct)} % (${esc(formatDateSlash(x.date))})</li>`).join('')}</ul>`
+      : '';
+
+    const filesLine = f.length
+      ? f.map((x) => `${formatDateSlash(x.date)} — ${x.fileName || x.name}`).join('; ')
+      : 'Aucune pièce enregistrée';
+
+    ed.innerHTML = `
+      <h2>Rapport d'intervention</h2>
+      <p><b>Période :</b> ${esc(dateFR(a))} au ${esc(dateFR(b))}<br><b>Jours travaillés :</b> ${days}${absentCount ? ` · <b>Absents :</b> ${absentCount} j` : ''}</p>
+      <h2>1. Pointages</h2>
+      <ul>${pointageLines}</ul>
+      <p><b>Total travail :</b> ${esc(totalWork)} · <b>Total route :</b> ${esc(totalRoute)}</p>
+      <h2>2. Rapports d'intervention</h2>
+      ${interBlocks}
+      ${lastAdv}
+      <p><b>Pièces à joindre :</b> ${esc(filesLine)}</p>
+    `;
+    ed.dataset.periodKey = periodKey;
+    reportEditedManually31 = false;
+  }
+
+  if (wrap) wrap.classList.remove('hidden');
+  const html = ed ? ed.innerHTML : '';
+  const body = ed ? (ed.innerText || '').trim() : '';
+  return { html, body, a, b };
 }
 
-window.preview31 = () => { const r = build31(); if (r) $('reportPreview').scrollIntoView({ behavior: 'smooth' }); return r; };
+window.resetReportEditor31 = () => {
+  if (reportEditedManually31 && !confirm('Écraser tes modifications manuelles par le rapport généré depuis les pointages ?')) return;
+  const r = build31(true);
+  if (r) $('reportPreview')?.focus();
+};
+
+window.preview31 = () => {
+  const r = build31(false);
+  if (r) ($('reportEditorWrap') || $('reportPreview')).scrollIntoView({ behavior: 'smooth' });
+  return r;
+};
+
 window.print31 = () => {
-  const r = build31(); if (!r) return;
+  const r = build31(false); if (!r) return;
   const w = window.open('', '_blank');
   if (!w) { alert('Autorise les fenêtres pop-up pour imprimer.'); return; }
   const printScript = '<scr' + 'ipt>requestAnimationFrame(function(){requestAnimationFrame(function(){window.focus();window.print();});});</scr' + 'ipt>';
-  w.document.write(`<html lang="fr"><head><meta charset="utf-8"><title>Rapport de chantier</title></head><body style="font-family:Arial,sans-serif;padding:30px;white-space:pre-wrap;">${esc(r.body)}${printScript}</body></html>`);
+  w.document.write(`<html lang="fr"><head><meta charset="utf-8"><title>Rapport de chantier</title><style>body{font-family:Arial,sans-serif;padding:30px;color:#172334;line-height:1.6;}h2{margin:18px 0 6px;font-size:18px;}h3{margin:14px 0 4px;font-size:15px;}ul,ol{margin:6px 0 10px 22px;}</style></head><body>${r.html}${printScript}</body></html>`);
   w.document.close();
 };
+
 window.mail31 = () => {
   const r = preview31(); if (!r) return;
   $('mailSubject31').value = `Pointages et rapport — ${formatDateSlash(r.a)} au ${formatDateSlash(r.b)}`;
@@ -5933,6 +6746,9 @@ function importEntryDedupKey(x) {
     case 'claim16': return `claim16:${x.month || ''}|${x.date || ''}|${String(x.body || '').trim()}`;
     case 'admindoc': return `admindoc:${x.date || ''}|${x.title || ''}|${x.fileName || ''}`;
     case 'site': return `site:${x.date || ''}|${x.name || ''}|${x.type || ''}|${x.fileName || ''}`;
+    case 'dep_week': return x.weekStart ? `dep_week:${x.weekStart}` : '';
+    case 'dep_month': return x.month ? `dep_month:${x.month}` : '';
+    case 'dep_year': return x.year ? `dep_year:${x.year}` : '';
     default: return '';
   }
 }
@@ -6138,8 +6954,7 @@ async function initApp() {
     updatePlanWeekNum();
     $('tDate').value = today;
     $('sDate').value = today;
-    $('reportStart').value = mondayOf(today);
-    $('reportEnd').value = plusDays(mondayOf(today), 6);
+    applyReportWeek(today);
     $('salaryMonth').value = ym;
     $('cmpMonth').value = ym;
     $('payMonth').value = ym;
