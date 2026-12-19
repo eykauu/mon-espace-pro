@@ -23,8 +23,7 @@ const DEFAULT_SETTINGS = {
   annualPeriods: {},
   cibtpAllowances: {},
   customTasks30: [],
-  leaveLastName: '',
-  leaveFirstName: ''
+  savedSignatureDataUrl: ''
 };
 
 let currentUser = null;
@@ -134,11 +133,21 @@ async function checkInviteCode(rawCode) {
 
 async function consumeInviteCode(rawCode, uid, email) {
   const code = String(rawCode || '').trim().toUpperCase();
-  await invitesRef().doc(code).update({
-    used: true,
-    usedBy: uid,
-    usedByEmail: email || '',
-    usedAt: new Date().toISOString()
+  const ref = invitesRef().doc(code);
+  await firestore.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) {
+      throw new Error("Code d'invitation introuvable.");
+    }
+    if (snap.data().used) {
+      throw new Error("Ce code d'invitation a déjà été utilisé.");
+    }
+    tx.update(ref, {
+      used: true,
+      usedBy: uid,
+      usedByEmail: email || '',
+      usedAt: new Date().toISOString()
+    });
   });
 }
 
@@ -190,13 +199,13 @@ async function deleteItemsBatch(ids) {
   }
 }
 
-async function importItemsBatch(entries) {
+async function importItemsBatch(entries, preserveIds = false) {
   const list = Array.isArray(entries) ? entries : [];
   for (let i = 0; i < list.length; i += 400) {
     const batch = firestore.batch();
     for (const raw of list.slice(i, i + 400)) {
       const data = { ...raw };
-      const id = data.id;
+      const id = preserveIds ? data.id : null;
       delete data.id;
       if (id) {
         batch.set(userItemsRef().doc(String(id)), data, { merge: true });
@@ -271,7 +280,7 @@ async function saveAnnualCumulIfNewer(currentSettings, { base, date, source = 'p
 /* =========================================
    OUTILS PDF / BASE64 (FIRESTORE CHUNKS)
    ========================================= */
-const PDF_CHUNK_SIZE = 500000;
+const PDF_CHUNK_SIZE = 500000; // Multiple de 4 pour décodage indépendant par bloc
 
 function fileToBase64(file) {
   return new Promise((resolve, reject) => {
@@ -286,13 +295,22 @@ function fileToBase64(file) {
   });
 }
 
-function base64ToPdfFile(base64, fileName = 'document.pdf') {
-  const bin = atob(base64);
+function decodeBase64Block(b64) {
+  const bin = atob(b64);
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) {
     bytes[i] = bin.charCodeAt(i);
   }
-  return new File([bytes], fileName, { type: 'application/pdf' });
+  return bytes;
+}
+
+function base64ChunksToPdfFile(chunks, fileName = 'document.pdf') {
+  const list = Array.isArray(chunks) ? chunks.filter(Boolean) : [String(chunks || '')];
+  const canDecodeIndividually = list.length > 1 && list.every((c, i) => i === list.length - 1 || c.length % 4 === 0);
+  const parts = canDecodeIndividually
+    ? list.map(decodeBase64Block)
+    : [decodeBase64Block(list.join(''))];
+  return new File(parts, fileName, { type: 'application/pdf' });
 }
 
 async function uploadPdfChunks(docRef, chunks) {
@@ -378,8 +396,8 @@ async function getSharedPlanningFile(planId, fileName = 'planning.pdf') {
 
   if (snap.empty) return null;
 
-  const base64 = snap.docs.map((d) => d.data().data || '').join('');
-  const pdfFile = base64ToPdfFile(base64, fileName);
+  const chunks = snap.docs.map((d) => d.data().data || '');
+  const pdfFile = base64ChunksToPdfFile(chunks, fileName);
   await saveLocalPdf(cacheKey, pdfFile).catch(() => {});
   return pdfFile;
 }
@@ -457,8 +475,8 @@ async function getSharedDocFile(docId, fileName = 'document.pdf') {
 
   if (snap.empty) return null;
 
-  const base64 = snap.docs.map((d) => d.data().data || '').join('');
-  const pdfFile = base64ToPdfFile(base64, fileName);
+  const chunks = snap.docs.map((d) => d.data().data || '');
+  const pdfFile = base64ChunksToPdfFile(chunks, fileName);
   await saveLocalPdf(cacheKey, pdfFile).catch(() => {});
   return pdfFile;
 }
@@ -474,6 +492,16 @@ async function deleteSharedDoc(doc) {
 const PDF_DB_NAME = 'monEspaceProPdfs_v1';
 const PDF_STORE = 'pdfs';
 let localPdfDbPromise = null;
+
+function resolveLocalPdfKeys(docId) {
+  const raw = String(docId || '');
+  if (raw.startsWith('shared_')) {
+    return { primary: raw, legacy: null };
+  }
+  const uid = currentUser?.uid || '';
+  if (!uid) return { primary: raw, legacy: null };
+  return { primary: `u_${uid}_${raw}`, legacy: raw };
+}
 
 function openLocalPdfDB() {
   if (localPdfDbPromise) return localPdfDbPromise;
@@ -508,9 +536,10 @@ function openLocalPdfDB() {
 
 async function saveLocalPdf(docId, file) {
   const db = await openLocalPdfDB();
+  const { primary } = resolveLocalPdfKeys(docId);
   return new Promise((resolve, reject) => {
     const tx = db.transaction(PDF_STORE, 'readwrite');
-    tx.objectStore(PDF_STORE).put({ id: String(docId), file, name: file.name });
+    tx.objectStore(PDF_STORE).put({ id: primary, file, name: file.name });
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
@@ -518,19 +547,26 @@ async function saveLocalPdf(docId, file) {
 
 async function getLocalPdf(docId) {
   const db = await openLocalPdfDB();
-  return new Promise((resolve, reject) => {
+  const { primary, legacy } = resolveLocalPdfKeys(docId);
+  const readKey = (key) => new Promise((resolve, reject) => {
     const tx = db.transaction(PDF_STORE, 'readonly');
-    const req = tx.objectStore(PDF_STORE).get(String(docId));
+    const req = tx.objectStore(PDF_STORE).get(key);
     req.onsuccess = () => resolve(req.result ? req.result.file : null);
     req.onerror = () => reject(req.error);
   });
+  const found = await readKey(primary);
+  if (found || !legacy) return found;
+  return await readKey(legacy);
 }
 
 async function deleteLocalPdf(docId) {
   const db = await openLocalPdfDB();
+  const { primary, legacy } = resolveLocalPdfKeys(docId);
   return new Promise((resolve, reject) => {
     const tx = db.transaction(PDF_STORE, 'readwrite');
-    tx.objectStore(PDF_STORE).delete(String(docId));
+    const store = tx.objectStore(PDF_STORE);
+    store.delete(primary);
+    if (legacy) store.delete(legacy);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });

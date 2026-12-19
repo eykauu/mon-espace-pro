@@ -9,6 +9,8 @@ if (window.pdfjsLib) {
 let items = [];
 let sharedPlannings = [];
 let sharedDocs = [];
+let sharedDocsLoaded = false;
+let sharedDocsLoadPromise = null;
 let invites = [];
 let userProfile = { uid: '', email: '', role: 'user' };
 let settings = { ...DEFAULT_SETTINGS };
@@ -59,13 +61,22 @@ const REPORT_OK_BADGE = '<span class="report-ok" title="Rapport journalier enreg
 const NON_WORKED_TYPES = ['Congé', 'Congé payé', 'Congé sans solde', 'Absence non rémunérée'];
 const BUG_REPORT_EMAIL = 'maxime.degraeve@fs-signaling.fr';
 const EMAILJS_CONFIG = {
-  publicKey: 'TA_PUBLIC_KEY',
-  serviceId: 'TON_SERVICE_ID',
-  templateId: 'TON_TEMPLATE_ID'
+  publicKey: 'WWNXpQO3HVxyalmUg',
+  serviceId: 'service_vhzhtvh',
+  templateId: 'template_bbboe5f'
 };
 
 const $ = (id) => document.getElementById(id);
+const on = (id, ev, fn) => { const el = $(id); if (el) el.addEventListener(ev, fn); };
 const isAdmin = () => userProfile?.role === 'admin';
+const isValidSigDataUrl = (url) => typeof url === 'string' && /^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(url);
+
+async function loadPdfDocument(file) {
+  return pdfjsLib.getDocument({
+    data: await file.arrayBuffer(),
+    verbosity: pdfjsLib.VerbosityLevel?.ERRORS ?? 0
+  }).promise;
+}
 
 function esc(text) {
   return String(text ?? '').replace(/[&<>"']/g, (c) => ({
@@ -541,6 +552,8 @@ function clearSessionState() {
   items = [];
   sharedPlannings = [];
   sharedDocs = [];
+  sharedDocsLoaded = false;
+  sharedDocsLoadPromise = null;
   invites = [];
   userProfile = { uid: '', email: '', role: 'user' };
   settings = { ...DEFAULT_SETTINGS };
@@ -572,6 +585,9 @@ function clearSessionState() {
   if ($('tSiteCode')) {
     $('tSiteCode').value = '';
     delete $('tSiteCode').dataset.manualEdited;
+  }
+  if ($('tripDate201')) {
+    delete $('tripDate201').dataset.manualEdited;
   }
   if ($('leaveForm')) $('leaveForm').reset();
   if ($('leaveLastName')) $('leaveLastName').value = '';
@@ -620,7 +636,7 @@ function checkUrlInvite() {
 }
 checkUrlInvite();
 
-$('loginForm').addEventListener('submit', async (e) => {
+on('loginForm', 'submit', async (e) => {
   e.preventDefault();
   const btn = e.target.querySelector('button[type="submit"]');
   $('loginError').textContent = '';
@@ -634,7 +650,7 @@ $('loginForm').addEventListener('submit', async (e) => {
   }
 });
 
-$('registerForm').addEventListener('submit', async (e) => {
+on('registerForm', 'submit', async (e) => {
   e.preventDefault();
   $('registerError').textContent = '';
 
@@ -693,7 +709,7 @@ $('registerForm').addEventListener('submit', async (e) => {
   }
 });
 
-$('logoutBtn').addEventListener('click', () => auth.signOut());
+on('logoutBtn', 'click', () => auth.signOut());
 
 auth.onAuthStateChanged(async (user) => {
   if (isRegistering) return;
@@ -712,17 +728,21 @@ auth.onAuthStateChanged(async (user) => {
 
 function deriveIdentityFromEmail(emailStr) {
   const email = String(emailStr || '').trim();
-  const local = email.split('@')[0] || '';
-  const rawParts = local
-    .replace(/\d+/g, ' ')
-    .split(/[._-]+/)
+  const local = (email.split('@')[0] || '').replace(/\d+/g, ' ').trim();
+  const primaryParts = (local.includes('.') ? local.split(/\.+/) : local.split(/[_-]+/))
     .map((p) => p.trim())
     .filter(Boolean);
-  const formatNamePart = (p) => capitalizeFirst(String(p || '').toLowerCase());
-  const firstName = rawParts[0] ? formatNamePart(rawParts[0]) : '';
-  const lastName = rawParts.length > 1 ? rawParts.slice(1).map(formatNamePart).join(' ') : '';
-  const tokens = rawParts
-    .map((p) => normalizeText(p).replace(/[^a-z0-9]/g, '').trim())
+  const formatCompound = (part) => String(part || '')
+    .split(/([-\s]+)/)
+    .map((seg) => (/^[-\s]+$/.test(seg) ? seg : capitalizeFirst(seg.toLowerCase())))
+    .join('')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const firstName = primaryParts[0] ? formatCompound(primaryParts[0]) : '';
+  const lastName = primaryParts.length > 1 ? primaryParts.slice(1).map(formatCompound).join(' ') : '';
+  const tokens = normalizeText(local)
+    .split(/[^a-z0-9]+/)
+    .map((t) => t.trim())
     .filter((t) => t.length >= 2);
   return { email, firstName, lastName, tokens };
 }
@@ -765,67 +785,63 @@ window.accountTab = (tab) => {
   }
 };
 
-if ($('passwordForm')) {
-  $('passwordForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const msg = $('passwordMsg');
-    msg.textContent = '';
-    msg.style.color = 'var(--danger-txt)';
+on('passwordForm', 'submit', async (e) => {
+  e.preventDefault();
+  const msg = $('passwordMsg');
+  msg.textContent = '';
+  msg.style.color = 'var(--danger-txt)';
 
-    const curPass = $('curPass').value;
-    const newPass = $('newPass').value;
-    const newPassConfirm = $('newPassConfirm').value;
+  const curPass = $('curPass').value;
+  const newPass = $('newPass').value;
+  const newPassConfirm = $('newPassConfirm').value;
 
-    if (newPass.length < 6) {
-      msg.textContent = 'Le nouveau mot de passe doit contenir au moins 6 caractères.';
-      return;
-    }
-    if (newPass !== newPassConfirm) {
-      msg.textContent = 'Les deux nouveaux mots de passe ne correspondent pas.';
-      return;
-    }
-    if (curPass === newPass) {
-      msg.textContent = 'Le nouveau mot de passe doit être différent de l’actuel.';
-      return;
-    }
+  if (newPass.length < 6) {
+    msg.textContent = 'Le nouveau mot de passe doit contenir au moins 6 caractères.';
+    return;
+  }
+  if (newPass !== newPassConfirm) {
+    msg.textContent = 'Les deux nouveaux mots de passe ne correspondent pas.';
+    return;
+  }
+  if (curPass === newPass) {
+    msg.textContent = 'Le nouveau mot de passe doit être différent de l’actuel.';
+    return;
+  }
 
-    $('savePassBtn').disabled = true;
-    try {
-      const cred = firebase.auth.EmailAuthProvider.credential(currentUser.email, curPass);
-      await currentUser.reauthenticateWithCredential(cred);
-      await currentUser.updatePassword(newPass);
-      e.target.reset();
-      msg.style.color = 'var(--peach)';
-      msg.textContent = '✓ Mot de passe mis à jour avec succès.';
-    } catch (err) {
-      console.error(err);
-      const code = err?.code || '';
-      if (code === 'auth/wrong-password' || code === 'auth/invalid-credential' || code === 'auth/invalid-login-credentials') {
-        msg.textContent = 'Le mot de passe actuel est incorrect.';
-      } else if (code === 'auth/weak-password') {
-        msg.textContent = 'Mot de passe trop faible (6 caractères minimum).';
-      } else if (code === 'auth/too-many-requests') {
-        msg.textContent = 'Trop de tentatives. Réessaie dans quelques instants.';
-      } else if (code === 'auth/requires-recent-login') {
-        msg.textContent = 'Déconnecte-toi puis reconnecte-toi avant de modifier ton mot de passe.';
-      } else {
-        msg.textContent = `Erreur : ${err.message || err}`;
-      }
-    } finally {
-      $('savePassBtn').disabled = false;
+  $('savePassBtn').disabled = true;
+  try {
+    const cred = firebase.auth.EmailAuthProvider.credential(currentUser.email, curPass);
+    await currentUser.reauthenticateWithCredential(cred);
+    await currentUser.updatePassword(newPass);
+    e.target.reset();
+    msg.style.color = 'var(--peach)';
+    msg.textContent = '✓ Mot de passe mis à jour avec succès.';
+  } catch (err) {
+    console.error(err);
+    const code = err?.code || '';
+    if (code === 'auth/wrong-password' || code === 'auth/invalid-credential' || code === 'auth/invalid-login-credentials') {
+      msg.textContent = 'Le mot de passe actuel est incorrect.';
+    } else if (code === 'auth/weak-password') {
+      msg.textContent = 'Mot de passe trop faible (6 caractères minimum).';
+    } else if (code === 'auth/too-many-requests') {
+      msg.textContent = 'Trop de tentatives. Réessaie dans quelques instants.';
+    } else if (code === 'auth/requires-recent-login') {
+      msg.textContent = 'Déconnecte-toi puis reconnecte-toi avant de modifier ton mot de passe.';
+    } else {
+      msg.textContent = `Erreur : ${err.message || err}`;
     }
-  });
-}
+  } finally {
+    $('savePassBtn').disabled = false;
+  }
+});
 
-if ($('copyUidBtn')) {
-  $('copyUidBtn').addEventListener('click', async () => {
-    const uid = $('accountUid').value;
-    if (!uid) return;
-    await copyText(uid);
-    $('copyUidBtn').textContent = '✓ UID copié';
-    setTimeout(() => { $('copyUidBtn').textContent = "Copier l'UID"; }, 1800);
-  });
-}
+on('copyUidBtn', 'click', async () => {
+  const uid = $('accountUid').value;
+  if (!uid) return;
+  await copyText(uid);
+  $('copyUidBtn').textContent = '✓ UID copié';
+  setTimeout(() => { $('copyUidBtn').textContent = "Copier l'UID"; }, 1800);
+});
 
 /* =========================================
    GESTION DES INVITATIONS (ADMINS)
@@ -834,42 +850,38 @@ function buildInviteUrl(code) {
   return `${window.location.origin}${window.location.pathname}?invite=${encodeURIComponent(code)}`;
 }
 
-if ($('inviteForm')) {
-  $('inviteForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    if (!isAdmin()) return;
-    $('createInviteBtn').disabled = true;
-    $('inviteStatus').textContent = 'Génération du code en cours...';
-    try {
-      const created = await createInvite($('inviteNote').value);
-      invites = await getInvites();
-      e.target.reset();
-      $('inviteStatus').textContent = `✓ Code ${created.code} créé.`;
-      renderInvites();
-    } catch (err) {
-      console.error(err);
-      $('inviteStatus').textContent = `Erreur : ${err.message || err}`;
-    } finally {
-      $('createInviteBtn').disabled = false;
-    }
-  });
-}
+on('inviteForm', 'submit', async (e) => {
+  e.preventDefault();
+  if (!isAdmin()) return;
+  $('createInviteBtn').disabled = true;
+  $('inviteStatus').textContent = 'Génération du code en cours...';
+  try {
+    const created = await createInvite($('inviteNote').value);
+    invites = await getInvites();
+    e.target.reset();
+    $('inviteStatus').textContent = `✓ Code ${created.code} créé.`;
+    renderInvites();
+  } catch (err) {
+    console.error(err);
+    $('inviteStatus').textContent = `Erreur : ${err.message || err}`;
+  } finally {
+    $('createInviteBtn').disabled = false;
+  }
+});
 
-if ($('refreshInvitesBtn')) {
-  $('refreshInvitesBtn').addEventListener('click', async () => {
-    if (!isAdmin()) return;
-    $('refreshInvitesBtn').disabled = true;
-    try {
-      invites = await getInvites();
-      renderInvites();
-    } catch (err) {
-      console.error(err);
-      alert('Impossible de rafraîchir les invitations.');
-    } finally {
-      $('refreshInvitesBtn').disabled = false;
-    }
-  });
-}
+on('refreshInvitesBtn', 'click', async () => {
+  if (!isAdmin()) return;
+  $('refreshInvitesBtn').disabled = true;
+  try {
+    invites = await getInvites();
+    renderInvites();
+  } catch (err) {
+    console.error(err);
+    alert('Impossible de rafraîchir les invitations.');
+  } finally {
+    $('refreshInvitesBtn').disabled = false;
+  }
+});
 
 window.copyInviteLink = async (code, btn) => {
   await copyText(buildInviteUrl(code));
@@ -959,7 +971,12 @@ function renderPage(pageId) {
       }
       break;
     case 'docs':
-      renderDocs();
+      if (!sharedDocsLoaded) {
+        if ($('docList')) $('docList').innerHTML = '<div class="empty">Chargement de la bible technique...</div>';
+        ensureSharedDocsLoaded().then(() => renderDocs());
+      } else {
+        renderDocs();
+      }
       break;
     case 'admin':
       fillLeaveIdentityIfEmpty();
@@ -1004,7 +1021,7 @@ function renderAll(skipCmp = false) {
   renderCalendar();
   renderTimes();
   renderSalary();
-  renderDocs();
+  if (sharedDocsLoaded || !$('docs')?.classList.contains('hidden')) renderDocs();
   renderUploadedSignatureUI();
   renderAdminDocs();
   renderSites();
@@ -1273,10 +1290,10 @@ function renderAnnual() {
   $('v15Limits').textContent = over.length ? `⚠️ Dépassement > 46 h : ${over.join(' ; ')}` : '✓ Aucun dépassement de 46 h dans les pointages saisis.';
 }
 
-$('annualPrev').addEventListener('click', () => { annualOffset--; renderAnnual(); });
-$('annualNext').addEventListener('click', () => { annualOffset++; renderAnnual(); });
-$('annualNow').addEventListener('click', () => { annualOffset = 0; renderAnnual(); });
-$('annualForm').addEventListener('submit', async (e) => {
+on('annualPrev', 'click', () => { annualOffset--; renderAnnual(); });
+on('annualNext', 'click', () => { annualOffset++; renderAnnual(); });
+on('annualNow', 'click', () => { annualOffset = 0; renderAnnual(); });
+on('annualForm', 'submit', async (e) => {
   e.preventDefault();
   const y = annualYear();
   const b = $('annualBase').value, d = $('annualDate').value;
@@ -1444,8 +1461,22 @@ function renderWeek() {
 
   const dMap = dailyNetMap(worked);
   const vals = [...dMap.values()];
-  const gdCount = vals.filter((x) => x.gd).length;
-  const mealCount = vals.filter((x) => x.meal).length;
+  const feesByDate = new Map();
+  for (const x of t) {
+    if (!canHaveIndemnities(x)) continue;
+    const prev = feesByDate.get(x.date) || [false, false];
+    feesByDate.set(x.date, [prev[0] || x.gd21 === true, prev[1] || x.meal21 === true]);
+  }
+  let gdCount = 0;
+  let mealCount = 0;
+  for (const [hasGd, hasMeal] of feesByDate.values()) {
+    gdCount += Number(hasGd);
+    mealCount += Number(hasMeal);
+  }
+  const weekFeesTotal = gdCount * (Number(settings.gdRate) || 0) + mealCount * (Number(settings.mealRate) || 0);
+  const workedFeesTotal = vals.reduce((n, x) => n + x.fees, 0);
+  const extraAbsenceFees = Math.max(0, weekFeesTotal - workedFeesTotal);
+  const weekNetTotal = vals.reduce((n, x) => n + x.net, 0) + extraAbsenceFees;
 
   $('dashHours').textContent = hoursLabel(totalH);
   if (absences.length) {
@@ -1467,8 +1498,8 @@ function renderWeek() {
   }
   $('dashNightCount').textContent = `${count} jour${count > 1 ? 's' : ''}`;
   $('dashDayCount').textContent = `${dayShifts} de jour · ${nights} de nuit`;
-  $('weekFees25').textContent = vals.length ? `${gdCount} GD · ${mealCount} repas · ${money(vals.reduce((n, x) => n + x.fees, 0))}` : '';
-  $('weekGain26').textContent = vals.length ? `Valeur nette estimée : ${money(vals.reduce((n, x) => n + x.net, 0))}` : '';
+  $('weekFees25').textContent = (vals.length || weekFeesTotal > 0) ? `${gdCount} GD · ${mealCount} repas · ${money(weekFeesTotal)}` : '';
+  $('weekGain26').textContent = (vals.length || weekFeesTotal > 0) ? `Valeur nette estimée : ${money(weekNetTotal)}` : '';
 
   const applyFallbackSites = (notePrefix = '') => {
     $('dashSite').textContent = fallbackSites.length === 1 ? fallbackSites[0] : fallbackSites.length ? fallbackSites.join(' · ') : '—';
@@ -1498,9 +1529,9 @@ function renderWeek() {
   });
 }
 
-$('activityPrev').addEventListener('click', () => { weekOffset--; renderWeek(); syncPlanViewerToSelectedWeek(); });
-$('activityNext').addEventListener('click', () => { weekOffset++; renderWeek(); syncPlanViewerToSelectedWeek(); });
-$('activityToday').addEventListener('click', () => { weekOffset = 0; renderWeek(); syncPlanViewerToSelectedWeek(); });
+on('activityPrev', 'click', () => { weekOffset--; renderWeek(); syncPlanViewerToSelectedWeek(); });
+on('activityNext', 'click', () => { weekOffset++; renderWeek(); syncPlanViewerToSelectedWeek(); });
+on('activityToday', 'click', () => { weekOffset = 0; renderWeek(); syncPlanViewerToSelectedWeek(); });
 
 /* =========================================
    PLANNING COMMUN & AGENDA PERSONNALISÉ (UNIFIÉS SUR ACCUEIL)
@@ -1701,9 +1732,9 @@ function updatePlanWeekNum() {
     $('planWeekNum').value = getISOWeek($('planWeek').value);
   }
 }
-$('planWeek').addEventListener('change', updatePlanWeekNum);
+on('planWeek', 'change', updatePlanWeekNum);
 
-$('planForm').addEventListener('submit', async (e) => {
+on('planForm', 'submit', async (e) => {
   e.preventDefault();
   if (!isAdmin()) {
     alert('Action réservée aux administrateurs.');
@@ -1723,7 +1754,7 @@ $('planForm').addEventListener('submit', async (e) => {
   let metaPdf = null;
   try {
     if (window.pdfjsLib) {
-      metaPdf = await pdfjsLib.getDocument({ data: await f.arrayBuffer() }).promise;
+      metaPdf = await loadPdfDocument(f);
       pages = metaPdf.numPages || 0;
     }
   } catch (pdfErr) {
@@ -1765,7 +1796,7 @@ $('planForm').addEventListener('submit', async (e) => {
   }
 });
 
-$('refreshPlansBtn').addEventListener('click', async () => {
+on('refreshPlansBtn', 'click', async () => {
   $('refreshPlansBtn').disabled = true;
   try {
     sharedPlannings = await getSharedPlannings();
@@ -1870,7 +1901,7 @@ window.openPlanPdf = async (id, options = {}) => {
       return;
     }
 
-    const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+    const pdf = await loadPdfDocument(file);
     try {
       if (seq !== planLoadSeq) return;
 
@@ -2209,7 +2240,7 @@ window.pointSelectedCalDate = () => {
   syncPointage();
 };
 
-$('agDate').addEventListener('change', () => {
+on('agDate', 'change', () => {
   const val = $('agDate').value;
   if (/^\d{4}-\d{2}-\d{2}$/.test(val)) {
     selectedCalDate = val;
@@ -2217,17 +2248,17 @@ $('agDate').addEventListener('change', () => {
   }
 });
 
-$('calPrev').addEventListener('click', () => {
+on('calPrev', 'click', () => {
   if (calWeekMode) calWeekOffset--;
   else calOffset--;
   renderCalendar();
 });
-$('calNext').addEventListener('click', () => {
+on('calNext', 'click', () => {
   if (calWeekMode) calWeekOffset++;
   else calOffset++;
   renderCalendar();
 });
-$('calToday').addEventListener('click', () => {
+on('calToday', 'click', () => {
   calOffset = 0;
   calWeekOffset = 0;
   selectedCalDate = isoDate();
@@ -2235,7 +2266,7 @@ $('calToday').addEventListener('click', () => {
   renderCalendar();
 });
 
-$('agendaForm').addEventListener('submit', async (e) => {
+on('agendaForm', 'submit', async (e) => {
   e.preventDefault();
   const btn = e.target.querySelector('button[type="submit"]');
   if (btn) btn.disabled = true;
@@ -2292,7 +2323,7 @@ window.agendaToPointage = (id) => {
   if (ev.cat === 'nuit' && ev.start && ev.end) {
     $('tStart').value = ev.start;
     $('tEnd').value = ev.end;
-    syncTripNightDate();
+    syncTripNightDate(true);
   }
   syncPointage();
 };
@@ -2392,11 +2423,34 @@ async function autofillSiteCodeFromPlanningIfNeeded(force = false) {
   }
 }
 
+function readPlanSyncCache() {
+  const uid = userProfile?.uid || currentUser?.uid || '';
+  if (!uid) return {};
+  try {
+    return JSON.parse(localStorage.getItem(`mep_plan_sync_${uid}`) || '{}') || {};
+  } catch {
+    return {};
+  }
+}
+
+function writePlanSyncCache(cacheObj) {
+  const uid = userProfile?.uid || currentUser?.uid || '';
+  if (!uid) return;
+  try {
+    localStorage.setItem(`mep_plan_sync_${uid}`, JSON.stringify(cacheObj));
+  } catch {
+    // Ignore si localStorage est indisponible
+  }
+}
+
 async function syncExistingPointagesWithPlanning() {
   const timeRows = items.filter((x) => x.kind === 'time' && !isPaidLeaveEntry(x) && !isUnpaidLeaveEntry(x));
   if (!timeRows.length || !sharedPlannings.length) return;
 
+  const syncedMap = readPlanSyncCache();
+  let cacheDirty = false;
   let changed = false;
+
   for (const row of timeRows) {
     const existingCode = extractExactCode3(row.siteCode);
     if (existingCode && String(row.site || '').trim()) continue;
@@ -2411,7 +2465,13 @@ async function syncExistingPointagesWithPlanning() {
       continue;
     }
 
+    const plan = row.date ? getPlanningForWeek(mondayOf(row.date)) : null;
+    if (!plan) continue;
+    if (syncedMap[row.id] === plan.id) continue;
+
     const match = await resolvePlanningMatchForDate(row.date);
+    syncedMap[row.id] = plan.id;
+    cacheDirty = true;
     if (!match) continue;
 
     const planCode = extractExactCode3(match.code3);
@@ -2425,6 +2485,7 @@ async function syncExistingPointagesWithPlanning() {
     }
   }
 
+  if (cacheDirty) writePlanSyncCache(syncedMap);
   if (changed) {
     items = await getAllItems();
   }
@@ -2455,6 +2516,9 @@ function resetTimeForm() {
   if ($('tSiteCode')) {
     $('tSiteCode').value = '';
     delete $('tSiteCode').dataset.manualEdited;
+  }
+  if ($('tripDate201')) {
+    delete $('tripDate201').dataset.manualEdited;
   }
   if ($('tOvertime')) $('tOvertime').value = 0;
   if ($('routeKind')) $('routeKind').value = 'unknown';
@@ -2511,9 +2575,15 @@ function pointageData() {
   return { type, paidLeave, unpaidLeave, unpaidAbsence, absence, absenceHours, allowFees, day, off, valid, hours, overtimeHours, start, end, amStart, amEnd, pmStart, pmEnd, routeHours };
 }
 
-function syncTripNightDate() {
+function syncTripNightDate(force = false) {
   const mode = $('tripMode201').value;
   if (mode === 'none') return;
+  const tripInput = $('tripDate201');
+  if (!tripInput) return;
+  if (!force && editingTimeId && tripInput.dataset.manualEdited === '1') {
+    if ($('tripDay29')) $('tripDay29').textContent = dateFR(tripInput.value);
+    return;
+  }
   const baseDate = $('tDate').value;
   if (!baseDate) return;
   const d = new Date(`${baseDate}T12:00:00`);
@@ -2521,8 +2591,8 @@ function syncTripNightDate() {
   if (mode === 'back' && $('tType').value === 'Nuit' && $('tStart').value && $('tEnd').value && $('tEnd').value < $('tStart').value) {
     d.setDate(d.getDate() + 1);
   }
-  $('tripDate201').value = isoDate(d);
-  if ($('tripDay29')) $('tripDay29').textContent = dateFR($('tripDate201').value);
+  tripInput.value = isoDate(d);
+  if ($('tripDay29')) $('tripDay29').textContent = dateFR(tripInput.value);
 }
 
 function tripMode201() {
@@ -2540,6 +2610,7 @@ function tripMode201() {
     if ($('routeCrew19')) $('routeCrew19').checked = false;
     if ($('routeNote19')) $('routeNote19').value = '';
     if ($('tripDetails201')) $('tripDetails201').open = false;
+    if ($('tripDate201')) delete $('tripDate201').dataset.manualEdited;
   } else {
     const d = new Date(`${$('tDate').value}T12:00:00`);
     if (mode === 'back' && $('tType').value === 'Nuit' && $('tStart').value && $('tEnd').value && $('tEnd').value < $('tStart').value) {
@@ -2734,13 +2805,11 @@ function applyDefaultAbsenceHours() {
   }
 }
 
-if ($('tSiteCode')) {
-  $('tSiteCode').addEventListener('input', () => {
-    const cleaned = normalizeSiteCode3($('tSiteCode').value);
-    if ($('tSiteCode').value !== cleaned) $('tSiteCode').value = cleaned;
-    $('tSiteCode').dataset.manualEdited = cleaned ? '1' : '';
-  });
-}
+on('tSiteCode', 'input', () => {
+  const cleaned = normalizeSiteCode3($('tSiteCode').value);
+  if ($('tSiteCode').value !== cleaned) $('tSiteCode').value = cleaned;
+  $('tSiteCode').dataset.manualEdited = cleaned ? '1' : '';
+});
 
 document.querySelectorAll('[data-shift]').forEach((b) => b.addEventListener('click', () => {
   $('tType').value = b.dataset.shift;
@@ -2748,8 +2817,11 @@ document.querySelectorAll('[data-shift]').forEach((b) => b.addEventListener('cli
   else syncPointage();
   autofillSiteCodeFromPlanningIfNeeded(false);
 }));
-$('tripMode201').addEventListener('change', tripMode201);
-$('tDate').addEventListener('change', () => {
+on('tripDate201', 'change', () => {
+  if ($('tripDate201')) $('tripDate201').dataset.manualEdited = $('tripDate201').value ? '1' : '';
+});
+on('tripMode201', 'change', tripMode201);
+on('tDate', 'change', () => {
   if ($('tType').value === 'Congé payé') applyDefaultAbsenceHours();
   if (!editingTimeId) {
     routeDefaults19();
@@ -2759,7 +2831,7 @@ $('tDate').addEventListener('change', () => {
   }
   autofillSiteCodeFromPlanningIfNeeded(false);
 });
-$('tType').addEventListener('change', () => {
+on('tType', 'change', () => {
   applyDefaultAbsenceHours();
   if (!editingTimeId) {
     routeDefaults19();
@@ -2773,12 +2845,12 @@ $('tType').addEventListener('change', () => {
   }
   autofillSiteCodeFromPlanningIfNeeded(false);
 });
-$('tStart').addEventListener('change', syncTripNightDate);
-$('tEnd').addEventListener('change', syncTripNightDate);
-$('timeForm').addEventListener('input', syncPointage);
-$('timeForm').addEventListener('change', syncPointage);
+on('tStart', 'change', () => syncTripNightDate());
+on('tEnd', 'change', () => syncTripNightDate());
+on('timeForm', 'input', syncPointage);
+on('timeForm', 'change', syncPointage);
 
-$('timeForm').addEventListener('submit', async (e) => {
+on('timeForm', 'submit', async (e) => {
   e.preventDefault();
   if (isSavingTime) return;
 
@@ -2965,6 +3037,7 @@ window.editPointageInForm = (id) => {
     $('tripMode201').value = mode;
     $('tripFields201').classList.remove('hidden');
     $('tripDate201').value = x.routeDate201 || x.date || '';
+    $('tripDate201').dataset.manualEdited = (x.routeDate201 && x.routeDate201 !== x.date) ? '1' : '';
     if ($('routeFrom')) $('routeFrom').value = x.routeFrom || '';
     if ($('routeTo19')) $('routeTo19').value = x.routeTo19 || '';
 
@@ -3003,6 +3076,7 @@ window.editPointageInForm = (id) => {
     if ($('routeCrew19')) $('routeCrew19').checked = false;
     if ($('routeNote19')) $('routeNote19').value = '';
     if ($('tripDetails201')) $('tripDetails201').open = false;
+    if ($('tripDate201')) delete $('tripDate201').dataset.manualEdited;
   }
 
   syncPointage();
@@ -3094,7 +3168,8 @@ function renderTimes() {
     },
     '<div class="empty">Aucun pointage enregistré.</div>'
   );
-}/* =========================================
+}
+/* =========================================
    SALAIRE (4 ONGLETS, DÉTAIL HEURES & IMPORT PDF AUTOMATIQUE)
    ========================================= */
 window.payTab = (tab) => {
@@ -3179,7 +3254,7 @@ window.closePayViewer = () => {
   }
 };
 
-$('salaryMonth').addEventListener('change', renderSalary);
+on('salaryMonth', 'change', renderSalary);
 
 function renderSalary() {
   const rateVal = Number(settings.rate) || 0;
@@ -3245,7 +3320,7 @@ function getLatestPayslipForMonth(payMonth) {
   return matches[0];
 }
 
-$('payImport').addEventListener('submit', async (e) => {
+on('payImport', 'submit', async (e) => {
   e.preventDefault();
   const f = $('payFile').files[0];
   if (!f) return;
@@ -3379,7 +3454,7 @@ function renderPayslips() {
    ========================================= */
 async function extractPdfLines(file) {
   if (!window.pdfjsLib) throw new Error('Lecteur PDF indisponible.');
-  const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+  const pdf = await loadPdfDocument(file);
   const allLines = [];
   try {
     for (let p = 1; p <= pdf.numPages; p++) {
@@ -3506,8 +3581,8 @@ function parseBulletinLinesValues(lines, fallbackMonth = '') {
     return undefined;
   }
 
-  function sumMatchingRows(re, unitRate = 0) {
-    const matched = lines.filter((l) => re.test(l));
+  function sumMatchingRows(re, unitRate = 0, forbidRe = null) {
+    const matched = lines.filter((l) => re.test(l) && (!forbidRe || !forbidRe.test(normalizeText(l))));
     if (!matched.length) return { amount: undefined, qty: undefined };
     let totalAmount = 0;
     let totalQty = 0;
@@ -3579,9 +3654,10 @@ function parseBulletinLinesValues(lines, fallbackMonth = '') {
 
   const gdRateVal = Number(settings.gdRate) || 84;
   const mealRateVal = Number(settings.mealRate) || 17;
+  const indForbid = /\b(?:cumul|cotisation|retenue|total|part\s+pat|patronal|avantage\s+en\s+nature)\b/i;
 
-  const gdRes = sumMatchingRows(/\b(?:indemnit[ée]\s+)?grand\s+d[ée]placement\b/i, gdRateVal);
-  const mealRes = sumMatchingRows(/\b(?:indemnit[ée]\s+(?:de\s+)?)?repas\b/i, mealRateVal);
+  const gdRes = sumMatchingRows(/\b(?:indemnit[ée]\s+)?grand\s+d[ée]placement\b/i, gdRateVal, indForbid);
+  const mealRes = sumMatchingRows(/\b(?:indemnit[ée]\s+(?:de\s+)?)?repas\b/i, mealRateVal, indForbid);
   const nightRes = sumMatchingRows(/\b(?:heures?\s+(?:de\s+)?nuit|majoration\s+(?:de\s+|heures?\s+(?:de\s+)?)?nuit|prime\s+(?:de\s+)?nuit)\b/i);
   const routeRes = sumMatchingRows(/\b(?:indemnit[ée]\s+(?:de\s+)?trajet|temps\s+de\s+trajet|heures?\s+de\s+trajet|indemnit[ée]\s+(?:de\s+)?voyage|heures?\s+de\s+voyage)\b/i);
 
@@ -3945,7 +4021,7 @@ function claimRender() {
     );
   }
 }
-$('cmpMonth').addEventListener('change', cmpLoad);
+on('cmpMonth', 'change', cmpLoad);
 
 /* =========================================
    CONGÉS CIBTP (EXERCICE 1ER MAI — 30 AVRIL, 30 JOURS, MODIFICATION, REDIRECTION & SIMULATEUR)
@@ -4019,43 +4095,41 @@ function updateCibtpPreview() {
 }
 
 ['cpStart', 'cpEnd'].forEach((id) => {
-  if ($(id)) $(id).addEventListener('change', () => {
+  on(id, 'change', () => {
     if ($('cpStart')?.value && $('cpEnd')) $('cpEnd').min = $('cpStart').value;
     updateCibtpPreview();
   });
 });
 
-if ($('cpYearPrev')) $('cpYearPrev').addEventListener('click', () => { cibtpYearOffset--; renderCibtp(); });
-if ($('cpYearNext')) $('cpYearNext').addEventListener('click', () => { cibtpYearOffset++; renderCibtp(); });
-if ($('cpYearNow')) $('cpYearNow').addEventListener('click', () => { cibtpYearOffset = 0; renderCibtp(); });
+on('cpYearPrev', 'click', () => { cibtpYearOffset--; renderCibtp(); });
+on('cpYearNext', 'click', () => { cibtpYearOffset++; renderCibtp(); });
+on('cpYearNow', 'click', () => { cibtpYearOffset = 0; renderCibtp(); });
 
-if ($('cpAllowanceForm')) {
-  $('cpAllowanceForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const y = cibtpExerciseYear();
-    const val = parseDecimal($('cpAllowanceInput')?.value, NaN);
-    if (!Number.isFinite(val) || val < 0 || val > 90) {
-      alert('Indique un nombre de jours ouvrables valide (entre 0 et 90).');
-      return;
-    }
-    const btn = e.target.querySelector('button[type="submit"]');
-    if (btn) btn.disabled = true;
-    try {
-      settings.cibtpAllowances = {
-        ...(settings.cibtpAllowances || {}),
-        [y]: val
-      };
-      await saveSettingsToStorage(settings);
-      renderCibtp();
-      alert('Droits de l’exercice CIBTP mis à jour.');
-    } catch (err) {
-      console.error(err);
-      alert(`Erreur lors de l'enregistrement : ${err.message || err}`);
-    } finally {
-      if (btn) btn.disabled = false;
-    }
-  });
-}
+on('cpAllowanceForm', 'submit', async (e) => {
+  e.preventDefault();
+  const y = cibtpExerciseYear();
+  const val = parseDecimal($('cpAllowanceInput')?.value, NaN);
+  if (!Number.isFinite(val) || val < 0 || val > 90) {
+    alert('Indique un nombre de jours ouvrables valide (entre 0 et 90).');
+    return;
+  }
+  const btn = e.target.querySelector('button[type="submit"]');
+  if (btn) btn.disabled = true;
+  try {
+    settings.cibtpAllowances = {
+      ...(settings.cibtpAllowances || {}),
+      [y]: val
+    };
+    await saveSettingsToStorage(settings);
+    renderCibtp();
+    alert('Droits de l’exercice CIBTP mis à jour.');
+  } catch (err) {
+    console.error(err);
+    alert(`Erreur lors de l'enregistrement : ${err.message || err}`);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
 
 async function syncLinkedPaidLeaveEntries(leaveId, start, end, expanded) {
   const existingLinked = items.filter((x) => x.kind === 'time' && x.cibtpId === leaveId);
@@ -4066,9 +4140,13 @@ async function syncLinkedPaidLeaveEntries(leaveId, start, end, expanded) {
   const remainingTimes = items.filter((x) => x.kind === 'time' && x.cibtpId !== leaveId);
   const occupiedDates = new Set(remainingTimes.map((x) => x.date).filter(Boolean));
   const newEntries = [];
+  const skippedDates = [];
 
   for (const d of expanded) {
-    if (occupiedDates.has(d.date)) continue;
+    if (occupiedDates.has(d.date)) {
+      skippedDates.push(d.date);
+      continue;
+    }
     occupiedDates.add(d.date);
 
     newEntries.push({
@@ -4097,6 +4175,7 @@ async function syncLinkedPaidLeaveEntries(leaveId, start, end, expanded) {
   if (newEntries.length) {
     await importItemsBatch(newEntries);
   }
+  return skippedDates;
 }
 
 function fillLeaveIdentityIfEmpty(force = false) {
@@ -4136,7 +4215,7 @@ function goToLeaveSheetAfterCibtp(start, end, days) {
   }
 }
 
-$('cpForm').addEventListener('submit', async (e) => {
+on('cpForm', 'submit', async (e) => {
   e.preventDefault();
   if (isSavingCibtp) return;
   const start = $('cpStart').value;
@@ -4164,13 +4243,16 @@ $('cpForm').addEventListener('submit', async (e) => {
       deductedHours: expanded.reduce((n, d) => n + d.hours, 0)
     });
 
-    await syncLinkedPaidLeaveEntries(leaveId, start, end, expanded);
+    const skippedDates = await syncLinkedPaidLeaveEntries(leaveId, start, end, expanded);
 
     items = await getAllItems();
     e.target.reset();
     if ($('cpEnd')) $('cpEnd').min = '';
     if ($('cpFormPreview')) $('cpFormPreview').textContent = '';
     renderAll();
+    if (skippedDates.length) {
+      alert(`Note : ${skippedDates.length} date(s) avaient déjà un pointage et n'ont pas été remplacées (${skippedDates.map(formatDateSlash).join(', ')}).`);
+    }
     goToLeaveSheetAfterCibtp(start, end, days);
   } catch (err) {
     console.error(err);
@@ -4214,9 +4296,12 @@ window.saveCibtpLeaveEdit = async (id) => {
       deductedHours: expanded.reduce((n, d) => n + d.hours, 0)
     });
 
-    await syncLinkedPaidLeaveEntries(id, start, end, expanded);
+    const skippedDates = await syncLinkedPaidLeaveEntries(id, start, end, expanded);
     items = await getAllItems();
     renderAll();
+    if (skippedDates.length) {
+      alert(`Note : ${skippedDates.length} date(s) avaient déjà un pointage et n'ont pas été remplacées (${skippedDates.map(formatDateSlash).join(', ')}).`);
+    }
   } catch (err) {
     console.error(err);
     alert(`Erreur lors de la modification des congés : ${err.message || err}`);
@@ -4249,7 +4334,7 @@ window.removeCibtpLeave = async (id) => {
   }
 };
 
-$('cpPayForm').addEventListener('submit', async (e) => {
+on('cpPayForm', 'submit', async (e) => {
   e.preventDefault();
   if (isSavingCibtp) return;
   isSavingCibtp = true;
@@ -4375,15 +4460,37 @@ function renderCibtp() {
     </div>`;
 }
 ['cpSim', 'cpRate', 'cpRatio', 'cpPas'].forEach((id) => {
-  if ($(id)) $(id).addEventListener('input', renderCibtp);
+  on(id, 'input', renderCibtp);
 });
 
 /* =========================================
    BIBLE TECHNIQUE COMMUNE (ADMINS PUBLIENT, TOUS CONSULTENT)
    ========================================= */
+async function ensureSharedDocsLoaded(force = false) {
+  if (sharedDocsLoaded && !force) return sharedDocs;
+  if (sharedDocsLoadPromise && !force) return sharedDocsLoadPromise;
+  const reqSeq = initAppSeq;
+  sharedDocsLoadPromise = (async () => {
+    try {
+      const list = await getSharedDocs();
+      if (reqSeq !== initAppSeq) return sharedDocs;
+      sharedDocs = list;
+      sharedDocsLoaded = true;
+      return sharedDocs;
+    } catch (err) {
+      console.warn('Impossible de charger la bible technique commune :', err);
+      if (reqSeq === initAppSeq && !sharedDocsLoaded) sharedDocs = [];
+      return sharedDocs;
+    } finally {
+      sharedDocsLoadPromise = null;
+    }
+  })();
+  return sharedDocsLoadPromise;
+}
+
 async function extractPdfText(file) {
   if (!window.pdfjsLib) throw new Error('Lecteur PDF indisponible.');
-  const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+  const pdf = await loadPdfDocument(file);
   try {
     let fullText = '';
     for (let p = 1; p <= pdf.numPages; p++) {
@@ -4554,7 +4661,7 @@ function parseDocMetadataFromPdf(file, extractedText) {
   return { type, ref, title, keys };
 }
 
-$('dFile').addEventListener('change', async () => {
+on('dFile', 'change', async () => {
   const f = $('dFile').files[0];
   if (!f) return;
 
@@ -4578,7 +4685,7 @@ $('dFile').addEventListener('change', async () => {
   }
 });
 
-$('docForm').addEventListener('submit', async (e) => {
+on('docForm', 'submit', async (e) => {
   e.preventDefault();
   if (!isAdmin()) {
     alert('Action réservée aux administrateurs.');
@@ -4615,7 +4722,7 @@ $('docForm').addEventListener('submit', async (e) => {
       file: f
     });
 
-    sharedDocs = await getSharedDocs();
+    await ensureSharedDocsLoaded(true);
     e.target.reset();
     $('pdfStatus').textContent = '✓ Document publié pour toute l’équipe.';
     renderAll();
@@ -4627,7 +4734,7 @@ $('docForm').addEventListener('submit', async (e) => {
   }
 });
 
-$('importPdfBtn').addEventListener('click', async () => {
+on('importPdfBtn', 'click', async () => {
   if (!isAdmin()) {
     alert('Action réservée aux administrateurs.');
     return;
@@ -4635,7 +4742,7 @@ $('importPdfBtn').addEventListener('click', async () => {
   const files = Array.from($('pdfBulkInput').files || []);
   if (!files.length) { $('pdfStatus').textContent = 'Sélectionne au moins un fichier PDF.'; return; }
   $('importPdfBtn').disabled = true;
-  const type = $('pdfType').value;
+  const fallbackType = $('pdfType').value;
   let ok = 0;
 
   for (let i = 0; i < files.length; i++) {
@@ -4648,11 +4755,12 @@ $('importPdfBtn').addEventListener('click', async () => {
     try {
       const { text, pages } = await extractPdfText(f);
       const cleanName = f.name.replace(/\.pdf$/i, '');
+      const meta = text ? parseDocMetadataFromPdf(f, text) : null;
       await publishSharedDoc({
-        type,
-        ref: cleanName,
-        title: `${cleanName}${pages ? ' (' + pages + ' pages)' : ''}`,
-        keys: '',
+        type: meta?.type || fallbackType,
+        ref: meta?.ref || cleanName,
+        title: meta?.title || `${cleanName}${pages ? ' (' + pages + ' pages)' : ''}`,
+        keys: meta?.keys || '',
         text: (text || '').slice(0, 400000),
         pages,
         file: f
@@ -4661,17 +4769,17 @@ $('importPdfBtn').addEventListener('click', async () => {
     } catch (err) { console.error(err); }
   }
 
-  sharedDocs = await getSharedDocs();
+  await ensureSharedDocsLoaded(true);
   $('pdfBulkInput').value = '';
   $('importPdfBtn').disabled = false;
   $('pdfStatus').textContent = `✓ ${ok} fichier(s) PDF publié(s) dans la bibliothèque commune.`;
   renderAll();
 });
 
-$('refreshDocsBtn').addEventListener('click', async () => {
+on('refreshDocsBtn', 'click', async () => {
   $('refreshDocsBtn').disabled = true;
   try {
-    sharedDocs = await getSharedDocs();
+    await ensureSharedDocsLoaded(true);
     renderDocs();
   } catch (err) {
     console.error(err);
@@ -4681,18 +4789,18 @@ $('refreshDocsBtn').addEventListener('click', async () => {
   }
 });
 
-$('toggleDocListBtn').addEventListener('click', () => {
+on('toggleDocListBtn', 'click', () => {
   const hidden = $('docListBody').classList.toggle('hidden');
   $('toggleDocListBtn').textContent = hidden ? 'Afficher tout' : 'Masquer tout';
 });
 
-$('clearDocSearchBtn').addEventListener('click', () => {
+on('clearDocSearchBtn', 'click', () => {
   $('docSearch').value = '';
   searchDocs();
   $('docSearch').focus();
 });
 
-$('deleteAllDocsBtn').addEventListener('click', async () => {
+on('deleteAllDocsBtn', 'click', async () => {
   if (!isAdmin()) return;
   if (!sharedDocs.length || !confirm(`Supprimer les ${sharedDocs.length} document(s) de la bible technique pour toute l'équipe ?`)) return;
   const btn = $('deleteAllDocsBtn');
@@ -4700,7 +4808,7 @@ $('deleteAllDocsBtn').addEventListener('click', async () => {
   try {
     for (const doc of sharedDocs) await deleteSharedDoc(doc);
     closeDocViewer();
-    sharedDocs = await getSharedDocs();
+    await ensureSharedDocsLoaded(true);
     renderAll();
   } catch (err) {
     console.error(err);
@@ -4718,7 +4826,7 @@ window.deleteSharedDocEntry = async (docId) => {
   try {
     await deleteSharedDoc(doc);
     if (currentDocId === docId) closeDocViewer();
-    sharedDocs = await getSharedDocs();
+    await ensureSharedDocsLoaded(true);
     renderAll();
   } catch (err) {
     console.error(err);
@@ -4786,17 +4894,13 @@ function closeLocalFileModal() {
   currentLocalModalPageUrl = null;
 }
 
-if ($('closeLocalModalBtn')) $('closeLocalModalBtn').addEventListener('click', closeLocalFileModal);
-if ($('openLocalModalTabBtn')) {
-  $('openLocalModalTabBtn').addEventListener('click', () => {
-    if (currentLocalModalPageUrl) window.open(currentLocalModalPageUrl, '_blank');
-  });
-}
-if ($('localFileModal')) {
-  $('localFileModal').addEventListener('click', (e) => {
-    if (e.target === $('localFileModal')) closeLocalFileModal();
-  });
-}
+on('closeLocalModalBtn', 'click', closeLocalFileModal);
+on('openLocalModalTabBtn', 'click', () => {
+  if (currentLocalModalPageUrl) window.open(currentLocalModalPageUrl, '_blank');
+});
+on('localFileModal', 'click', (e) => {
+  if (e.target === $('localFileModal')) closeLocalFileModal();
+});
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && $('localFileModal') && !$('localFileModal').classList.contains('hidden')) {
     closeLocalFileModal();
@@ -4838,8 +4942,8 @@ function closeDocViewer() {
   if (currentPdfUrl) { URL.revokeObjectURL(currentPdfUrl); currentPdfUrl = null; }
   currentPdfPageUrl = null;
 }
-$('closeDocViewerBtn').addEventListener('click', closeDocViewer);
-$('openPdfTabBtn').addEventListener('click', () => { if (currentPdfPageUrl) window.open(currentPdfPageUrl, '_blank'); });
+on('closeDocViewerBtn', 'click', closeDocViewer);
+on('openPdfTabBtn', 'click', () => { if (currentPdfPageUrl) window.open(currentPdfPageUrl, '_blank'); });
 
 function getPageNumber(text, idx) {
   const m = (text || '').slice(0, Math.max(0, idx)).match(/\[Page (\d+)\]/g);
@@ -4917,17 +5021,20 @@ function searchDocs() {
     : '<div class="empty">Aucun passage précis trouvé.</div>';
 }
 
-$('docSearch').addEventListener('input', searchDocs);
+on('docSearch', 'input', searchDocs);
 
 /* =========================================
    ADMINISTRATIF : CONGÉS FS SIGNALING (SVG A4 EXACT), SIGNATURE (DESSIN + PHOTO) & DOCS
    ========================================= */
-const sigCanvas = $('leaveSignature'), sigCtx = sigCanvas.getContext('2d');
-sigCtx.strokeStyle = '#172334';
-sigCtx.fillStyle = '#172334';
-sigCtx.lineWidth = 4;
-sigCtx.lineCap = 'round';
-sigCtx.lineJoin = 'round';
+const sigCanvas = $('leaveSignature');
+const sigCtx = sigCanvas ? sigCanvas.getContext('2d') : null;
+if (sigCtx) {
+  sigCtx.strokeStyle = '#172334';
+  sigCtx.fillStyle = '#172334';
+  sigCtx.lineWidth = 4;
+  sigCtx.lineCap = 'round';
+  sigCtx.lineJoin = 'round';
+}
 
 const sigPt = (e) => {
   const r = sigCanvas.getBoundingClientRect();
@@ -4940,21 +5047,21 @@ function invalidateLeave() {
 }
 
 function renderUploadedSignatureUI() {
-  const hasUpload = Boolean(uploadedSigDataUrl);
+  const safeSig = isValidSigDataUrl(uploadedSigDataUrl) ? uploadedSigDataUrl : '';
+  const hasUpload = Boolean(safeSig);
   const usingUpload = sigSource === 'upload' && hasUpload;
   const usingDraw = sigSource === 'draw' && sigInk;
 
   if ($('sigDrawBox')) $('sigDrawBox').classList.toggle('active-sig', usingDraw);
   if ($('sigUploadBox')) $('sigUploadBox').classList.toggle('active-sig', usingUpload);
   if ($('sigDrawBadge')) $('sigDrawBadge').classList.toggle('hidden', !usingDraw);
-  if ($('sigUploadBadge')) $('sigUploadBadge').classList.toggle('hidden', !usingUpload);
   if ($('useUploadedSigBtn')) $('useUploadedSigBtn').classList.toggle('hidden', !hasUpload || usingUpload);
   if ($('removeUploadedSigBtn')) $('removeUploadedSigBtn').classList.toggle('hidden', !hasUpload);
 
   const prev = $('sigUploadPreview');
   if (prev) {
     prev.innerHTML = hasUpload
-      ? `<img src="${uploadedSigDataUrl}" alt="Signature importée">`
+      ? `<img src="${safeSig}" alt="Signature importée">`
       : '<span>Aucune signature importée</span>';
   }
 }
@@ -5053,124 +5160,127 @@ async function processUploadedSignatureFile(file) {
     throw new Error("Aucun trait de signature détecté. Prends une photo bien contrastée sur feuille blanche.");
   }
 
-  const pad = 12;
-  const cropX = Math.max(0, minX - pad);
-  const cropY = Math.max(0, minY - pad);
-  const cropW = Math.min(w - cropX, maxX - minX + pad * 2);
-  const cropH = Math.min(h - cropY, maxY - minY + pad * 2);
+  const cropX = minX;
+  const cropY = minY;
+  const cropW = maxX - minX + 1;
+  const cropH = maxY - minY + 1;
 
-  // Redimensionne dans un cadre propre (max 640x200) pour rester léger dans Firestore
-  const fit = Math.min(1, 640 / cropW, 200 / cropH);
+  // Cadre au même ratio que le canvas de dessin (900x240) avec marges naturelles
+  const outW = 640;
+  const outH = 171;
+  const scaleFill = 0.55; // Ajuste entre 0.45 (plus petit) et 0.65 (plus grand)
+  const fit = Math.min((outW * scaleFill) / cropW, (outH * scaleFill) / cropH);
+  const drawW = Math.max(1, Math.round(cropW * fit));
+  const drawH = Math.max(1, Math.round(cropH * fit));
+  const drawX = Math.round((outW - drawW) / 2);
+  const drawY = Math.round((outH - drawH) / 2);
+
   const out = document.createElement('canvas');
-  out.width = Math.max(1, Math.round(cropW * fit));
-  out.height = Math.max(1, Math.round(cropH * fit));
+  out.width = outW;
+  out.height = outH;
   const outCtx = out.getContext('2d');
   outCtx.imageSmoothingEnabled = true;
   outCtx.imageSmoothingQuality = 'high';
-  outCtx.drawImage(work, cropX, cropY, cropW, cropH, 0, 0, out.width, out.height);
+  outCtx.drawImage(work, cropX, cropY, cropW, cropH, drawX, drawY, drawW, drawH);
 
   return out.toDataURL('image/png');
 }
 
-sigCanvas.addEventListener('pointerdown', (e) => {
-  if (sigDown) return;
-  e.preventDefault();
-  sigCanvas.setPointerCapture(e.pointerId);
-  sigDown = true;
-  sigInk = true;
-  sigSource = 'draw';
-  renderUploadedSignatureUI();
-  invalidateLeave();
-  const [x, y] = sigPt(e);
-  sigCtx.beginPath();
-  sigCtx.arc(x, y, 2, 0, Math.PI * 2);
-  sigCtx.fill();
-  sigCtx.beginPath();
-  sigCtx.moveTo(x, y);
-});
-sigCanvas.addEventListener('pointermove', (e) => {
-  if (!sigDown) return;
-  sigCtx.lineTo(...sigPt(e));
-  sigCtx.stroke();
-});
-['pointerup', 'pointercancel', 'lostpointercapture'].forEach((ev) => sigCanvas.addEventListener(ev, () => { sigDown = false; }));
+if (sigCanvas && sigCtx) {
+  sigCanvas.addEventListener('pointerdown', (e) => {
+    if (sigDown) return;
+    e.preventDefault();
+    sigCanvas.setPointerCapture(e.pointerId);
+    sigDown = true;
+    sigInk = true;
+    sigSource = 'draw';
+    renderUploadedSignatureUI();
+    invalidateLeave();
+    const [x, y] = sigPt(e);
+    sigCtx.beginPath();
+    sigCtx.arc(x, y, 2, 0, Math.PI * 2);
+    sigCtx.fill();
+    sigCtx.beginPath();
+    sigCtx.moveTo(x, y);
+  });
+  sigCanvas.addEventListener('pointermove', (e) => {
+    if (!sigDown) return;
+    sigCtx.lineTo(...sigPt(e));
+    sigCtx.stroke();
+  });
+  ['pointerup', 'pointercancel', 'lostpointercapture'].forEach((ev) => sigCanvas.addEventListener(ev, () => { sigDown = false; }));
+}
 
-$('clearLeaveSignature').addEventListener('click', () => {
-  sigCtx.clearRect(0, 0, sigCanvas.width, sigCanvas.height);
+on('clearLeaveSignature', 'click', () => {
+  if (sigCanvas && sigCtx) sigCtx.clearRect(0, 0, sigCanvas.width, sigCanvas.height);
   sigInk = false;
   if (uploadedSigDataUrl) sigSource = 'upload';
   renderUploadedSignatureUI();
   invalidateLeave();
 });
 
-if ($('leaveSigUpload')) {
-  $('leaveSigUpload').addEventListener('change', async (e) => {
-    const f = e.target.files?.[0];
-    if (!f) return;
-    const statusEl = $('sigUploadStatus');
-    if (statusEl) {
-      statusEl.style.color = 'var(--muted)';
-      statusEl.textContent = 'Nettoyage du fond papier et enregistrement...';
+on('leaveSigUpload', 'change', async (e) => {
+  const f = e.target.files?.[0];
+  if (!f) return;
+  const statusEl = $('sigUploadStatus');
+  if (statusEl) {
+    statusEl.style.color = 'var(--muted)';
+    statusEl.textContent = 'Nettoyage du fond papier et enregistrement...';
+  }
+  try {
+    if (!/^image\/(png|jpeg)$/i.test(f.type) && !/\.(png|jpe?g)$/i.test(f.name)) {
+      throw new Error('Format non supporté : utilise un fichier PNG ou JPG.');
     }
-    try {
-      if (!/^image\/(png|jpeg)$/i.test(f.type) && !/\.(png|jpe?g)$/i.test(f.name)) {
-        throw new Error('Format non supporté : utilise un fichier PNG ou JPG.');
-      }
-      const dataUrl = await processUploadedSignatureFile(f);
-      uploadedSigDataUrl = dataUrl;
-      sigSource = 'upload';
-      settings = { ...settings, savedSignatureDataUrl: dataUrl };
-      await saveSettingsToStorage(settings);
-      renderUploadedSignatureUI();
-      invalidateLeave();
-      if (statusEl) {
-        statusEl.style.color = 'var(--peach)';
-        statusEl.textContent = '✓ Signature nettoyée et mémorisée sur ton compte.';
-      }
-    } catch (err) {
-      console.error(err);
-      if (statusEl) {
-        statusEl.style.color = 'var(--danger-txt)';
-        statusEl.textContent = err.message || "Erreur lors de l'import de la signature.";
-      }
-    } finally {
-      e.target.value = '';
-    }
-  });
-}
-
-if ($('useUploadedSigBtn')) {
-  $('useUploadedSigBtn').addEventListener('click', () => {
-    if (!uploadedSigDataUrl) return;
+    const dataUrl = await processUploadedSignatureFile(f);
+    uploadedSigDataUrl = dataUrl;
     sigSource = 'upload';
+    settings = { ...settings, savedSignatureDataUrl: dataUrl };
+    await saveSettingsToStorage(settings);
     renderUploadedSignatureUI();
     invalidateLeave();
-  });
-}
-
-if ($('removeUploadedSigBtn')) {
-  $('removeUploadedSigBtn').addEventListener('click', async () => {
-    if (!uploadedSigDataUrl || !confirm('Supprimer ta signature importée ?')) return;
-    const statusEl = $('sigUploadStatus');
-    try {
-      uploadedSigDataUrl = '';
-      if (sigSource === 'upload') sigSource = 'draw';
-      settings = { ...settings, savedSignatureDataUrl: '' };
-      await saveSettingsToStorage(settings);
-      renderUploadedSignatureUI();
-      invalidateLeave();
-      if (statusEl) {
-        statusEl.style.color = 'var(--muted)';
-        statusEl.textContent = 'Signature importée supprimée.';
-      }
-    } catch (err) {
-      console.error(err);
-      alert(`Erreur lors de la suppression : ${err.message || err}`);
+    if (statusEl) {
+      statusEl.style.color = 'var(--peach)';
+      statusEl.textContent = '✓ Signature nettoyée et mémorisée sur ton compte.';
     }
-  });
-}
+  } catch (err) {
+    console.error(err);
+    if (statusEl) {
+      statusEl.style.color = 'var(--danger-txt)';
+      statusEl.textContent = err.message || "Erreur lors de l'import de la signature.";
+    }
+  } finally {
+    e.target.value = '';
+  }
+});
 
-$('leaveForm').addEventListener('input', invalidateLeave);
+on('useUploadedSigBtn', 'click', () => {
+  if (!uploadedSigDataUrl) return;
+  sigSource = 'upload';
+  renderUploadedSignatureUI();
+  invalidateLeave();
+});
+
+on('removeUploadedSigBtn', 'click', async () => {
+  if (!uploadedSigDataUrl || !confirm('Supprimer ta signature importée ?')) return;
+  const statusEl = $('sigUploadStatus');
+  try {
+    uploadedSigDataUrl = '';
+    if (sigSource === 'upload') sigSource = 'draw';
+    settings = { ...settings, savedSignatureDataUrl: '' };
+    await saveSettingsToStorage(settings);
+    renderUploadedSignatureUI();
+    invalidateLeave();
+    if (statusEl) {
+      statusEl.style.color = 'var(--muted)';
+      statusEl.textContent = 'Signature importée supprimée.';
+    }
+  } catch (err) {
+    console.error(err);
+    alert(`Erreur lors de la suppression : ${err.message || err}`);
+  }
+});
+
+on('leaveForm', 'input', invalidateLeave);
 
 function leaveEaster(y) {
   const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4;
@@ -5201,10 +5311,10 @@ function updateLeaveDays() {
   invalidateLeave();
 }
 ['leaveStart', 'leaveEnd', 'leaveMode'].forEach((id) => {
-  if ($(id)) $(id).addEventListener('change', updateLeaveDays);
+  on(id, 'change', updateLeaveDays);
 });
 
-$('cancelLeave').addEventListener('click', () => {
+on('cancelLeave', 'click', () => {
   if (!confirm('Annuler cette demande ?')) return;
   $('leaveForm').reset();
   if ($('leaveEnd')) $('leaveEnd').min = '';
@@ -5234,21 +5344,21 @@ function buildFsLeaveSvg({ lastName, firstName, leaveType, startSlash, endSlash,
   for (const [x, y, text, size] of fields) {
     svg += `<text x="${x}" y="${y}" dominant-baseline="hanging" font-family="Arial, Helvetica, sans-serif" font-size="${size}" fill="#172334">${esc(text)}</text>`;
   }
-  if (sigDataUrl) {
+  if (isValidSigDataUrl(sigDataUrl)) {
     svg += `<image href="${sigDataUrl}" x="130" y="373" width="190" height="55" preserveAspectRatio="xMidYMid meet"/>`;
   }
   svg += '</svg>';
   return svg;
 }
 
-$('leaveForm').addEventListener('submit', (e) => {
+on('leaveForm', 'submit', (e) => {
   e.preventDefault();
   try {
     if ($('leaveEnd').value < $('leaveStart').value) { alert('Dates invalides.'); return; }
     const activeSigDataUrl = (sigSource === 'upload' && uploadedSigDataUrl)
       ? uploadedSigDataUrl
-      : (sigInk ? sigCanvas.toDataURL('image/png') : (uploadedSigDataUrl || ''));
-    if (!activeSigDataUrl) {
+      : (sigInk && sigCanvas ? sigCanvas.toDataURL('image/png') : (uploadedSigDataUrl || ''));
+    if (!isValidSigDataUrl(activeSigDataUrl)) {
       alert('Dessine ta signature ou importe une image (PNG / JPG) avant de préparer la demande.');
       return;
     }
@@ -5281,7 +5391,7 @@ window.printLeave = () => {
   if (!svg) { alert('Prépare et signe la demande avant de l’imprimer.'); return; }
   const w = window.open('', '_blank');
   if (!w) { alert('Autorise les fenêtres pop-up pour imprimer.'); return; }
-  const printScript = '<scr' + 'ipt>(function(){var done=false;function go(){if(done)return;done=true;window.focus();window.print();}var img=new Image();img.onload=go;img.onerror=go;img.src="img/demande-absence-fs.png";if(img.complete)go();setTimeout(go,2500);})();</scr' + 'ipt>';
+  const printScript = '<scr' + 'ipt>(function(){var done=false;function go(){if(done)return;done=true;requestAnimationFrame(function(){requestAnimationFrame(function(){window.focus();window.print();});});}var img=new Image();img.onload=go;img.onerror=go;img.src="img/demande-absence-fs.png";if(img.complete)go();setTimeout(go,2500);})();</scr' + 'ipt>';
   w.document.write(`<html lang="fr"><head><meta charset="utf-8"><base href="${esc(location.href)}"><title>Demande d'absence — FS SIGNALING</title><style>@page{size:A4 portrait;margin:0;}body{margin:0;background:#fff;}svg{max-width:none!important;border-radius:0!important;box-shadow:none!important;}</style></head><body>${svg.outerHTML}${printScript}</body></html>`);
   w.document.close();
 };
@@ -5293,50 +5403,48 @@ window.draftLeaveMail = () => {
 
 let adminDocAutofillSeq = 0;
 
-if ($('adminDocFile')) {
-  $('adminDocFile').addEventListener('change', async () => {
-    const f = $('adminDocFile').files[0];
-    if (!f) return;
+on('adminDocFile', 'change', async () => {
+  const f = $('adminDocFile').files[0];
+  if (!f) return;
 
-    const cleanName = f.name.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
-    if ($('adminDocTitle') && !$('adminDocTitle').value.trim()) {
-      $('adminDocTitle').value = cleanName;
+  const cleanName = f.name.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if ($('adminDocTitle') && !$('adminDocTitle').value.trim()) {
+    $('adminDocTitle').value = cleanName;
+  }
+
+  if (!window.pdfjsLib || typeof extractPdfText !== 'function') return;
+  const seq = ++adminDocAutofillSeq;
+
+  try {
+    const { text } = await extractPdfText(f);
+    if (seq !== adminDocAutofillSeq || $('adminDocFile').files[0] !== f) return;
+
+    const lines = String(text || '')
+      .split(/\r?\n/)
+      .map((l) => l.replace(/^\[Page \d+\]\s*/i, '').trim())
+      .filter(Boolean);
+
+    const habMatch = detectHabilitationInfo(cleanName, lines);
+    if (habMatch) {
+      if ($('adminDocTitle')) $('adminDocTitle').value = habMatch.title;
+      if ($('adminDocCat')) {
+        const opts = [...$('adminDocCat').options];
+        const matchOpt = opts.find((o) => /habilit|certif|secu|form|autre/i.test(normalizeText(o.value || o.textContent)));
+        if (matchOpt) $('adminDocCat').value = matchOpt.value;
+      }
+      return;
     }
 
-    if (!window.pdfjsLib || typeof extractPdfText !== 'function') return;
-    const seq = ++adminDocAutofillSeq;
-
-    try {
-      const { text } = await extractPdfText(f);
-      if (seq !== adminDocAutofillSeq || $('adminDocFile').files[0] !== f) return;
-
-      const lines = String(text || '')
-        .split(/\r?\n/)
-        .map((l) => l.replace(/^\[Page \d+\]\s*/i, '').trim())
-        .filter(Boolean);
-
-      const habMatch = detectHabilitationInfo(cleanName, lines);
-      if (habMatch) {
-        if ($('adminDocTitle')) $('adminDocTitle').value = habMatch.title;
-        if ($('adminDocCat')) {
-          const opts = [...$('adminDocCat').options];
-          const matchOpt = opts.find((o) => /habilit|certif|secu|form|autre/i.test(normalizeText(o.value || o.textContent)));
-          if (matchOpt) $('adminDocCat').value = matchOpt.value;
-        }
-        return;
-      }
-
-      const firstTitle = lines.find((l) => l.length >= 6 && l.length <= 110);
-      if (firstTitle && $('adminDocTitle')) {
-        $('adminDocTitle').value = firstTitle;
-      }
-    } catch (err) {
-      console.warn('Détection auto document administratif impossible :', err);
+    const firstTitle = lines.find((l) => l.length >= 6 && l.length <= 110);
+    if (firstTitle && $('adminDocTitle')) {
+      $('adminDocTitle').value = firstTitle;
     }
-  });
-}
+  } catch (err) {
+    console.warn('Détection auto document administratif impossible :', err);
+  }
+});
 
-$('adminDocForm').addEventListener('submit', async (e) => {
+on('adminDocForm', 'submit', async (e) => {
   e.preventDefault();
   const f = $('adminDocFile').files[0];
   if (!f) return;
@@ -5452,7 +5560,7 @@ function listDaily29() {
       }).join('')
     : '<p class="muted">Aucun pointage travaillé sur cette période.</p>';
 }
-['reportStart', 'reportEnd'].forEach((id) => $(id).addEventListener('change', () => {
+['reportStart', 'reportEnd'].forEach((id) => on(id, 'change', () => {
   isReportAccessOpen = false;
   if ($('reportAccessCard')) $('reportAccessCard').classList.add('hidden');
   if ($('toggleReportAccessBtn')) $('toggleReportAccessBtn').textContent = 'Afficher les accès voies';
@@ -5626,10 +5734,9 @@ window.print31 = () => {
   const r = build31(); if (!r) return;
   const w = window.open('', '_blank');
   if (!w) { alert('Autorise les fenêtres pop-up pour imprimer.'); return; }
-  w.document.write(`<html lang="fr"><head><meta charset="utf-8"><title>Rapport de chantier</title></head><body style="font-family:Arial,sans-serif;padding:30px;white-space:pre-wrap;">${esc(r.body)}</body></html>`);
+  const printScript = '<scr' + 'ipt>requestAnimationFrame(function(){requestAnimationFrame(function(){window.focus();window.print();});});</scr' + 'ipt>';
+  w.document.write(`<html lang="fr"><head><meta charset="utf-8"><title>Rapport de chantier</title></head><body style="font-family:Arial,sans-serif;padding:30px;white-space:pre-wrap;">${esc(r.body)}${printScript}</body></html>`);
   w.document.close();
-  w.focus();
-  w.print();
 };
 window.mail31 = () => {
   const r = preview31(); if (!r) return;
@@ -5642,7 +5749,7 @@ window.send31 = () => {
   location.href = `mailto:?subject=${encodeURIComponent($('mailSubject31').value)}&body=${encodeURIComponent($('mailBody31').value)}`;
 };
 
-$('siteForm').addEventListener('submit', async (e) => {
+on('siteForm', 'submit', async (e) => {
   e.preventDefault();
   const btn = e.target.querySelector('button[type="submit"]');
   if (btn) btn.disabled = true;
@@ -5751,11 +5858,15 @@ function updateSettingsPreview() {
 }
 
 ['rate', 'nightRate', 'gdRate', 'mealRate'].forEach((id) => {
-  if ($(id)) $(id).addEventListener('input', updateSettingsPreview);
+  on(id, 'input', updateSettingsPreview);
 });
 
 window.removeEntry = async (id) => {
-  if (!confirm('Supprimer cet élément ?')) return;
+  const target = items.find((x) => x.id === id);
+  const confirmMsg = target?.kind === 'time' && target?.cibtpId
+    ? 'Ce jour est lié à une période de congés payés CIBTP. Le supprimer ici ne modifie pas le compteur CIBTP (modifiable dans Salaire → Congés CIBTP). Continuer ?'
+    : 'Supprimer cet élément ?';
+  if (!confirm(confirmMsg)) return;
   try {
     await deleteItem(id);
     await deleteLocalPdf(id).catch(() => {});
@@ -5764,7 +5875,6 @@ window.removeEntry = async (id) => {
     }
     if (activeClaimId === id) activeClaimId = null;
     if (currentPayId === id) closePayViewer();
-    if (currentDocId === id) closeDocViewer();
     if (currentLocalModalId === id) closeLocalFileModal();
     items = await getAllItems();
     renderAll();
@@ -5774,7 +5884,7 @@ window.removeEntry = async (id) => {
   }
 };
 
-$('saveSettings').addEventListener('click', async () => {
+on('saveSettings', 'click', async () => {
   const rate = parseDecimal($('rate').value, NaN);
   const nightRate = parseDecimal($('nightRate').value, NaN);
   const gdRate = parseDecimal($('gdRate').value, NaN);
@@ -5807,12 +5917,27 @@ $('saveSettings').addEventListener('click', async () => {
   }
 });
 
-$('exportBtn').addEventListener('click', () => {
+on('exportBtn', 'click', () => {
   const blob = new Blob([JSON.stringify({ app: 'MON ESPACE PRO', version: 3, exportedAt: new Date().toISOString(), settings, items }, null, 2)], { type: 'application/json' });
   downloadBlob(`mon-espace-pro-${isoDate()}.json`, blob);
 });
 
-$('importFile').addEventListener('change', async (e) => {
+function importEntryDedupKey(x) {
+  if (!x || typeof x !== 'object' || !x.kind) return '';
+  switch (x.kind) {
+    case 'time': return x.date ? `time:${x.date}` : '';
+    case 'agenda': return `agenda:${x.date || ''}|${x.title || ''}|${x.cat || ''}|${x.start || ''}`;
+    case 'cibtp': return `cibtp:${x.start || ''}|${x.end || ''}|${x.days || ''}`;
+    case 'cppay16': return `cppay16:${x.date || ''}|${x.net || ''}`;
+    case 'payslip': return `payslip:${x.month || ''}|${x.fileName || ''}|${x.net || ''}`;
+    case 'claim16': return `claim16:${x.month || ''}|${x.date || ''}|${String(x.body || '').trim()}`;
+    case 'admindoc': return `admindoc:${x.date || ''}|${x.title || ''}|${x.fileName || ''}`;
+    case 'site': return `site:${x.date || ''}|${x.name || ''}|${x.type || ''}|${x.fileName || ''}`;
+    default: return '';
+  }
+}
+
+on('importFile', 'change', async (e) => {
   const f = e.target.files[0];
   if (!f) return;
   try {
@@ -5820,19 +5945,18 @@ $('importFile').addEventListener('change', async (e) => {
     if (!data || typeof data !== 'object' || (data.items !== undefined && !Array.isArray(data.items))) {
       throw new Error('Format JSON invalide');
     }
-    const existingTimeDates = new Set(
-      items.filter((x) => x.kind === 'time' && x.date).map((x) => x.date)
-    );
+    const existingKeys = new Set(items.map(importEntryDedupKey).filter(Boolean));
     const filteredItems = (data.items || []).filter((entry) => {
-      if (!entry || typeof entry !== 'object') return false;
-      if (entry.kind === 'time' && entry.date) {
-        if (existingTimeDates.has(entry.date)) return false;
-        existingTimeDates.add(entry.date);
+      if (!entry || typeof entry !== 'object' || !entry.kind) return false;
+      const key = importEntryDedupKey(entry);
+      if (key) {
+        if (existingKeys.has(key)) return false;
+        existingKeys.add(key);
       }
       return true;
     });
     if (filteredItems.length) {
-      await importItemsBatch(filteredItems);
+      await importItemsBatch(filteredItems, false);
     }
     if (data.settings && typeof data.settings === 'object') {
       const importedSettings = { ...data.settings };
@@ -5863,86 +5987,84 @@ $('importFile').addEventListener('change', async (e) => {
   }
 });
 
-if ($('bugReportForm')) {
-  $('bugReportForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const type = $('bugType')?.value || 'Bug';
-    const subject = $('bugSubject').value.trim();
-    const desc = $('bugDescription').value.trim();
-    const statusEl = $('bugReportStatus');
-    const submitBtn = $('bugSubmitBtn');
-    if (!subject || !desc) return;
+on('bugReportForm', 'submit', async (e) => {
+  e.preventDefault();
+  const type = $('bugType')?.value || 'Bug';
+  const subject = $('bugSubject').value.trim();
+  const desc = $('bugDescription').value.trim();
+  const statusEl = $('bugReportStatus');
+  const submitBtn = $('bugSubmitBtn');
+  if (!subject || !desc) return;
 
-    const setBugStatus = (msg, isErr = false) => {
-      if (!statusEl) return;
-      statusEl.textContent = msg;
-      statusEl.style.color = isErr ? 'var(--danger-txt)' : 'var(--peach)';
-    };
+  const setBugStatus = (msg, isErr = false) => {
+    if (!statusEl) return;
+    statusEl.textContent = msg;
+    statusEl.style.color = isErr ? 'var(--danger-txt)' : 'var(--peach)';
+  };
 
-    if (!window.emailjs) {
-      setBugStatus("Service d'envoi indisponible (vérifie ta connexion).", true);
-      return;
-    }
-    if (
-      !EMAILJS_CONFIG.publicKey || EMAILJS_CONFIG.publicKey.startsWith('TA_') ||
-      !EMAILJS_CONFIG.serviceId || EMAILJS_CONFIG.serviceId.startsWith('TON_') ||
-      !EMAILJS_CONFIG.templateId || EMAILJS_CONFIG.templateId.startsWith('TON_')
-    ) {
-      setBugStatus('EmailJS non configuré : renseigne tes identifiants dans app.js.', true);
-      return;
-    }
+  if (!window.emailjs) {
+    setBugStatus("Service d'envoi indisponible (vérifie ta connexion).", true);
+    return;
+  }
+  if (
+    !EMAILJS_CONFIG.publicKey || EMAILJS_CONFIG.publicKey.startsWith('TA_') ||
+    !EMAILJS_CONFIG.serviceId || EMAILJS_CONFIG.serviceId.startsWith('TON_') ||
+    !EMAILJS_CONFIG.templateId || EMAILJS_CONFIG.templateId.startsWith('TON_')
+  ) {
+    setBugStatus('EmailJS non configuré : renseigne tes identifiants dans app.js.', true);
+    return;
+  }
 
-    const isImprovement = type === 'Amélioration';
-    const id = getAccountIdentity();
-    const reporterEmail = userProfile?.email || currentUser?.email || 'Inconnu';
-    const reporterName = [id.firstName, id.lastName].filter(Boolean).join(' ').trim();
-    const reporterUid = userProfile?.uid || currentUser?.uid || '—';
+  const isImprovement = type === 'Amélioration';
+  const id = getAccountIdentity();
+  const reporterEmail = userProfile?.email || currentUser?.email || 'Inconnu';
+  const reporterName = [id.firstName, id.lastName].filter(Boolean).join(' ').trim();
+  const reporterUid = userProfile?.uid || currentUser?.uid || '—';
 
-    const mailSubject = `[MON ESPACE PRO — ${type}] ${subject}`;
-    const mailBody = [
-      isImprovement
-        ? "Proposition d'amélioration envoyée depuis MON ESPACE PRO."
-        : 'Signalement de bug envoyé depuis MON ESPACE PRO.',
-      '',
-      `Type : ${type}`,
-      `Envoyé par : ${reporterName ? `${reporterName} (${reporterEmail})` : reporterEmail}`,
-      `Identifiant (UID) : ${reporterUid}`,
-      `Date : ${new Date().toLocaleString('fr-FR')}`,
-      `URL : ${location.href}`,
-      '',
-      'Description :',
-      desc
-    ].join('\n');
+  const mailSubject = `[MON ESPACE PRO — ${type}] ${subject}`;
+  const mailBody = [
+    isImprovement
+      ? "Proposition d'amélioration envoyée depuis MON ESPACE PRO."
+      : 'Signalement de bug envoyé depuis MON ESPACE PRO.',
+    '',
+    `Type : ${type}`,
+    `Envoyé par : ${reporterName ? `${reporterName} (${reporterEmail})` : reporterEmail}`,
+    `Identifiant (UID) : ${reporterUid}`,
+    `Date : ${new Date().toLocaleString('fr-FR')}`,
+    `URL : ${location.href}`,
+    '',
+    'Description :',
+    desc
+  ].join('\n');
 
-    if (submitBtn) submitBtn.disabled = true;
-    setBugStatus('Envoi en cours...');
+  if (submitBtn) submitBtn.disabled = true;
+  setBugStatus('Envoi en cours...');
 
-    try {
-      await emailjs.send(
-        EMAILJS_CONFIG.serviceId,
-        EMAILJS_CONFIG.templateId,
-        {
-          to_email: BUG_REPORT_EMAIL,
-          reply_to: reporterEmail,
-          subject: mailSubject,
-          type,
-          reporter_name: reporterName || reporterEmail,
-          reporter_email: reporterEmail,
-          reporter_uid: reporterUid,
-          message: mailBody
-        },
-        { publicKey: EMAILJS_CONFIG.publicKey }
-      );
-      e.target.reset();
-      setBugStatus('✓ Signalement envoyé ! Merci pour ton retour.');
-    } catch (err) {
-      console.error('Erreur EmailJS :', err);
-      setBugStatus("Impossible d'envoyer le signalement pour le moment. Réessaie plus tard.", true);
-    } finally {
-      if (submitBtn) submitBtn.disabled = false;
-    }
-  });
-}
+  try {
+    await emailjs.send(
+      EMAILJS_CONFIG.serviceId,
+      EMAILJS_CONFIG.templateId,
+      {
+        to_email: BUG_REPORT_EMAIL,
+        reply_to: reporterEmail,
+        subject: mailSubject,
+        type,
+        reporter_name: reporterName || reporterEmail,
+        reporter_email: reporterEmail,
+        reporter_uid: reporterUid,
+        message: mailBody
+      },
+      { publicKey: EMAILJS_CONFIG.publicKey }
+    );
+    e.target.reset();
+    setBugStatus('✓ Signalement envoyé ! Merci pour ton retour.');
+  } catch (err) {
+    console.error('Erreur EmailJS :', err);
+    setBugStatus("Impossible d'envoyer le signalement pour le moment. Réessaie plus tard.", true);
+  } finally {
+    if (submitBtn) submitBtn.disabled = false;
+  }
+});
 
 /* =========================================
    INITIALISATION
@@ -5957,7 +6079,7 @@ async function initApp() {
 
     settings = await loadSettings();
     if (seq !== initAppSeq) return;
-    uploadedSigDataUrl = typeof settings.savedSignatureDataUrl === 'string' ? settings.savedSignatureDataUrl : '';
+    uploadedSigDataUrl = isValidSigDataUrl(settings.savedSignatureDataUrl) ? settings.savedSignatureDataUrl : '';
     sigSource = uploadedSigDataUrl ? 'upload' : 'draw';
     renderUploadedSignatureUI();
     fillLeaveIdentityIfEmpty(true);
@@ -5979,13 +6101,9 @@ async function initApp() {
     }
     if (seq !== initAppSeq) return;
 
-    try {
-      sharedDocs = await getSharedDocs();
-    } catch (err) {
-      console.warn('Impossible de charger la bible technique commune :', err);
-      sharedDocs = [];
-    }
-    if (seq !== initAppSeq) return;
+    sharedDocs = [];
+    sharedDocsLoaded = false;
+    sharedDocsLoadPromise = null;
 
     if (isAdmin()) {
       try {

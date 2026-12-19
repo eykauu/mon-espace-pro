@@ -143,11 +143,28 @@ const WEEKDAY_SHORT = {
   vendredi: 'Ven',
   samedi: 'Sam'
 };
+const WEEKDAY_REGEXES = WEEKDAY_ORDER.map((w) => ({ day: w, re: new RegExp(`\\b${w}\\b`, 'i') }));
 
 const FRENCH_CITIES_MAP = new Map();
 let citiesDbPromise = null;
 let citiesLoadPromise = null;
 let allCommunesLoaded = false;
+
+function citiesNormalizeText(text) {
+  if (typeof normalizeText === 'function') return normalizeText(text);
+  return String(text ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+}
+
+function citiesCapitalizeFirst(str) {
+  if (typeof capitalizeFirst === 'function') return capitalizeFirst(str);
+  const s = String(str ?? '').trim();
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : '';
+}
+
+function citiesFixPdfEncoding(text) {
+  if (typeof fixPdfEncoding === 'function') return fixPdfEncoding(text);
+  return String(text ?? '');
+}
 
 function normCityStr(s) {
   return String(s ?? '')
@@ -341,7 +358,7 @@ function extractSiteCode3(lines) {
 }
 
 function extractSpecialStatus(lines) {
-  const joined = normalizeText(lines.join(' '));
+  const joined = citiesNormalizeText(lines.join(' '));
   if (/\bcp\b.*\brtt\b|\bcp\s*[-/]\s*rc/i.test(joined)) return 'CP / RC / RTT';
   if (/\bmaladie\b/i.test(joined)) return 'Maladie / AT';
   return '';
@@ -387,9 +404,9 @@ function extractDaysForHit(colRows, hitY, contactY) {
   const dayRows = [];
   for (const row of colRows) {
     if (contactY && row.y >= contactY - 4) continue;
-    const norm = normalizeText(row.str);
+    const norm = citiesNormalizeText(row.str);
     if (norm.includes('planning')) continue;
-    const found = WEEKDAY_ORDER.filter((w) => new RegExp(`\\b${w}\\b`, 'i').test(norm));
+    const found = WEEKDAY_REGEXES.filter(({ re }) => re.test(norm)).map(({ day }) => day);
     if (found.length) {
       dayRows.push({ y: row.y, days: found });
     }
@@ -411,7 +428,7 @@ function extractDaysForHit(colRows, hitY, contactY) {
   const below = clusters.filter((c) => c.minY >= hitY - 4);
   const chosen = below.length
     ? below[0]
-    : clusters.sort((a, b) => Math.abs(a.minY - hitY) - Math.abs(b.minY - hitY))[0];
+    : [...clusters].sort((a, b) => Math.abs(a.minY - hitY) - Math.abs(b.minY - hitY))[0];
 
   return formatWeekdaysShort(chosen.days);
 }
@@ -451,7 +468,7 @@ function groupHorizItemsTight(horizItems, maxGap = 10) {
 
 function buildColumnsFromAnchors(tightCells) {
   const contactCells = tightCells.filter((c) => /^contact\s*:?$/i.test(c.str.trim()));
-  const shiftCells = tightCells.filter((c) => /^travaux\s*de\s*:/i.test(normalizeText(c.str)));
+  const shiftCells = tightCells.filter((c) => /^travaux\s*de\s*:/i.test(citiesNormalizeText(c.str)));
   const rawAnchors = contactCells.length >= 2 ? contactCells : shiftCells;
 
   if (!rawAnchors.length) {
@@ -518,13 +535,14 @@ async function parseUserSitesFromPlanningFile(file, userTokens) {
 
   const normalizedTokens = [...new Set(
     userTokens
-      .map((t) => normalizeText(t).replace(/[^a-z0-9]/g, '').trim())
+      .flatMap((t) => citiesNormalizeText(t).split(/[^a-z0-9]+/))
+      .map((t) => t.trim())
       .filter((t) => t.length >= 2)
   )];
   if (!normalizedTokens.length) return null;
   const userTokenSet = new Set(normalizedTokens);
 
-  const extractNameWords = (text) => normalizeText(text)
+  const extractNameWords = (text) => citiesNormalizeText(text)
     .replace(/[^a-z0-9]+/g, ' ')
     .trim()
     .split(' ')
@@ -539,7 +557,10 @@ async function parseUserSitesFromPlanningFile(file, userTokens) {
       : wordSet.has(normalizedTokens[0]);
   };
 
-  const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+  const pdf = await pdfjsLib.getDocument({
+    data: await file.arrayBuffer(),
+    verbosity: pdfjsLib.VerbosityLevel?.ERRORS ?? 0
+  }).promise;
   const results = [];
 
   try {
@@ -552,7 +573,7 @@ async function parseUserSitesFromPlanningFile(file, userTokens) {
       const slantedItems = [];
 
       for (const it of content.items) {
-        const str = fixPdfEncoding(String(it.str || ''))
+        const str = citiesFixPdfEncoding(String(it.str || ''))
           .replace(/\u00a0|\u202f/g, ' ')
           .replace(/\s+/g, ' ')
           .trim();
@@ -638,7 +659,7 @@ async function parseUserSitesFromPlanningFile(file, userTokens) {
 
       for (const col of columns) colBuckets.set(col, []);
       for (const it of horizItems) {
-        if (it.y > viewport.height - 26 && /planning\s+hebdomadaire/i.test(normalizeText(it.str))) continue;
+        if (it.y > viewport.height - 26 && /planning\s+hebdomadaire/i.test(citiesNormalizeText(it.str))) continue;
         const col = getOrCreateColForX(it.cx);
         colBuckets.get(col).push(it);
       }
@@ -706,7 +727,7 @@ async function parseUserSitesFromPlanningFile(file, userTokens) {
             const next = colRows[i + 1];
             const followedByPlate = next && (next.y - r.y <= 18) && isPlateText(next.str);
             if (followedByPlate || isPlateText(r.str)) continue;
-            if (/\b(?:lundi|mardi|mercredi|jeudi|vendredi|samedi)\b/i.test(normalizeText(r.str))) continue;
+            if (/\b(?:lundi|mardi|mercredi|jeudi|vendredi|samedi)\b/i.test(citiesNormalizeText(r.str))) continue;
             const exactNorm = normCityStr(r.str);
             if (exactNorm && !AMBIGUOUS_SINGLE_WORDS.has(exactNorm) && FRENCH_CITIES_MAP.has(exactNorm)) {
               city = FRENCH_CITIES_MAP.get(exactNorm);
@@ -719,10 +740,10 @@ async function parseUserSitesFromPlanningFile(file, userTokens) {
         const code3 = extractSiteCode3(slantedLines);
 
         // 4. Régime Jour / Nuit de cette colonne
-        const shiftRow = colRows.find((r) => /travaux\s*de\s*:\s*(jour|nuit)/i.test(normalizeText(r.str)))
-          || colRows.find((r) => col.contactY && r.y >= col.contactY && /\b(jour|nuit)\b/i.test(normalizeText(r.str)));
-        const shiftMatch = shiftRow ? normalizeText(shiftRow.str).match(/\b(jour|nuit)\b/i) : null;
-        const shift = shiftMatch ? capitalizeFirst(shiftMatch[1].toLowerCase()) : '';
+        const shiftRow = colRows.find((r) => /travaux\s*de\s*:\s*(jour|nuit)/i.test(citiesNormalizeText(r.str)))
+          || colRows.find((r) => col.contactY && r.y >= col.contactY && /\b(jour|nuit)\b/i.test(citiesNormalizeText(r.str)));
+        const shiftMatch = shiftRow ? citiesNormalizeText(shiftRow.str).match(/\b(jour|nuit)\b/i) : null;
+        const shift = shiftMatch ? citiesCapitalizeFirst(shiftMatch[1].toLowerCase()) : '';
 
         const label = city || code3 || extractSpecialStatus(slantedLines);
         if (!label) continue;
