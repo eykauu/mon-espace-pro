@@ -516,206 +516,229 @@ async function parseUserSitesFromPlanningFile(file, userTokens) {
 
   await ensureFrenchCitiesLoaded();
 
+  const normalizedTokens = [...new Set(
+    userTokens
+      .map((t) => normalizeText(t).replace(/[^a-z0-9]/g, '').trim())
+      .filter((t) => t.length >= 2)
+  )];
+  if (!normalizedTokens.length) return null;
+  const userTokenSet = new Set(normalizedTokens);
+
+  const extractNameWords = (text) => normalizeText(text)
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .split(' ')
+    .filter(Boolean);
+
+  const matchesTokens = (text) => {
+    const words = extractNameWords(text);
+    if (!words.length) return false;
+    const wordSet = new Set(words);
+    return normalizedTokens.length >= 2
+      ? normalizedTokens.every((t) => wordSet.has(t))
+      : wordSet.has(normalizedTokens[0]);
+  };
+
   const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
   const results = [];
 
   try {
     for (let p = 1; p <= pdf.numPages; p++) {
-    const page = await pdf.getPage(p);
-    const viewport = page.getViewport({ scale: 1 });
-    const content = await page.getTextContent();
+      const page = await pdf.getPage(p);
+      const viewport = page.getViewport({ scale: 1 });
+      const content = await page.getTextContent();
 
-    const horizItems = [];
-    const slantedItems = [];
+      const horizItems = [];
+      const slantedItems = [];
 
-    for (const it of content.items) {
-      const str = fixPdfEncoding(String(it.str || ''))
-        .replace(/\u00a0|\u202f/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-      if (!str) continue;
+      for (const it of content.items) {
+        const str = fixPdfEncoding(String(it.str || ''))
+          .replace(/\u00a0|\u202f/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (!str) continue;
 
-      const m = applyAffine2D(viewport.transform, it.transform || [1, 0, 0, 1, 0, 0]);
-      const [ta, tb, tc, td, tx, ty] = m;
-      const len = Math.hypot(ta, tb) || 1;
-      const fontSize = Math.hypot(tc, td) || len;
-      const rawWidth = Math.max(4, Math.abs(Number(it.width) || str.length * fontSize * 0.5));
+        const m = applyAffine2D(viewport.transform, it.transform || [1, 0, 0, 1, 0, 0]);
+        const [ta, tb, tc, td, tx, ty] = m;
+        const len = Math.hypot(ta, tb) || 1;
+        const fontSize = Math.hypot(tc, td) || len;
+        const rawWidth = Math.max(4, Math.abs(Number(it.width) || str.length * fontSize * 0.5));
 
-      if (Math.abs(tb) > 0.15 * len) {
-        const ux = ta / len;
-        const uy = tb / len;
-        const px = tx + 0.35 * tc;
-        const py = ty + 0.35 * td;
-        slantedItems.push({
-          str,
-          ta,
-          tb,
-          ty,
-          px,
-          py,
-          along: px * ux + py * uy
-        });
-      } else {
-        const x0 = ta >= 0 ? tx : tx - rawWidth;
-        const x1 = x0 + rawWidth;
-        horizItems.push({
-          str,
-          x: x0,
-          endX: x1,
-          cx: (x0 + x1) / 2,
-          y: ty,
-          fontSize
-        });
-      }
-    }
-
-    if (!horizItems.length) continue;
-
-    const tightCells = groupHorizItemsTight(horizItems, 10);
-    const { columns, medianWidth, contactY } = buildColumnsFromAnchors(tightCells);
-
-    const headerSlanted = slantedItems.filter((s) => s.py < viewport.height * 0.65);
-
-    let headerBottomY = 0;
-    if (headerSlanted.length) {
-      const maxSlantedY = Math.max(...headerSlanted.map((s) => Math.max(s.ty, s.py)));
-      const bodyTopCandidates = tightCells
-        .filter((c) => c.y > maxSlantedY - 4 && (!contactY || c.y < contactY - 20))
-        .map((c) => c.y - Math.min(12, c.fontSize || 9));
-      const minBodyTopY = bodyTopCandidates.length
-        ? Math.min(...bodyTopCandidates)
-        : maxSlantedY + 10;
-      headerBottomY = (maxSlantedY + minBodyTopY) / 2;
-
-      for (const s of headerSlanted) {
-        s.xBase = Math.abs(s.tb) > 0.01
-          ? s.px + (headerBottomY - s.py) * (s.ta / s.tb)
-          : s.px;
-      }
-    }
-
-    const colBuckets = new Map();
-    const getOrCreateColForX = (cx) => {
-      for (const col of columns) {
-        if (cx >= col.left && cx <= col.right) return col;
-      }
-      for (const col of colBuckets.keys()) {
-        if (col.virtual && cx >= col.left && cx <= col.right) return col;
-      }
-      let left = cx - medianWidth / 2;
-      let right = cx + medianWidth / 2;
-      for (const col of columns) {
-        if (col.right <= cx && col.right > left) left = col.right;
-        if (col.left >= cx && col.left < right) right = col.left;
-      }
-      const vCol = { index: 1000 + colBuckets.size, cx, left, right, contactY, virtual: true };
-      colBuckets.set(vCol, []);
-      return vCol;
-    };
-
-    for (const col of columns) colBuckets.set(col, []);
-    for (const it of horizItems) {
-      if (it.y > viewport.height - 26 && /planning\s+hebdomadaire/i.test(normalizeText(it.str))) continue;
-      const col = getOrCreateColForX(it.cx);
-      colBuckets.get(col).push(it);
-    }
-
-    for (const [col, colHorizItems] of colBuckets.entries()) {
-      if (!colHorizItems.length) continue;
-
-      const rowMap = [];
-      for (const it of colHorizItems) {
-        let r = rowMap.find((x) => Math.abs(x.y - it.y) <= 5);
-        if (!r) {
-          r = { y: it.y, items: [] };
-          rowMap.push(r);
+        if (Math.abs(tb) > 0.15 * len) {
+          const ux = ta / len;
+          const uy = tb / len;
+          const px = tx + 0.35 * tc;
+          const py = ty + 0.35 * td;
+          slantedItems.push({
+            str,
+            ta,
+            tb,
+            ty,
+            px,
+            py,
+            along: px * ux + py * uy
+          });
+        } else {
+          const x0 = ta >= 0 ? tx : tx - rawWidth;
+          const x1 = x0 + rawWidth;
+          horizItems.push({
+            str,
+            x: x0,
+            endX: x1,
+            cx: (x0 + x1) / 2,
+            y: ty,
+            fontSize
+          });
         }
-        r.items.push(it);
       }
-      const colRows = rowMap
-        .map((r) => {
-          r.items.sort((a, b) => a.x - b.x);
-          return {
-            y: r.y,
-            str: r.items.map((x) => x.str).join(' ').replace(/\s+/g, ' ').trim()
-          };
-        })
-        .sort((a, b) => a.y - b.y);
 
-      const matchesTokens = (text) => {
-        const norm = normalizeText(text);
-        return userTokens.length >= 2
-          ? userTokens.every((t) => norm.includes(t))
-          : norm.includes(userTokens[0]);
+      if (!horizItems.length) continue;
+
+      const tightCells = groupHorizItemsTight(horizItems, 10);
+      const { columns, medianWidth, contactY } = buildColumnsFromAnchors(tightCells);
+
+      const headerSlanted = slantedItems.filter((s) => s.py < viewport.height * 0.65);
+
+      let headerBottomY = 0;
+      if (headerSlanted.length) {
+        const maxSlantedY = Math.max(...headerSlanted.map((s) => Math.max(s.ty, s.py)));
+        const bodyTopCandidates = tightCells
+          .filter((c) => c.y > maxSlantedY - 4 && (!contactY || c.y < contactY - 20))
+          .map((c) => c.y - Math.min(12, c.fontSize || 9));
+        const minBodyTopY = bodyTopCandidates.length
+          ? Math.min(...bodyTopCandidates)
+          : maxSlantedY + 10;
+        headerBottomY = (maxSlantedY + minBodyTopY) / 2;
+
+        for (const s of headerSlanted) {
+          s.xBase = Math.abs(s.tb) > 0.01
+            ? s.px + (headerBottomY - s.py) * (s.ta / s.tb)
+            : s.px;
+        }
+      }
+
+      const colBuckets = new Map();
+      const getOrCreateColForX = (cx) => {
+        for (const col of columns) {
+          if (cx >= col.left && cx <= col.right) return col;
+        }
+        for (const col of colBuckets.keys()) {
+          if (col.virtual && cx >= col.left && cx <= col.right) return col;
+        }
+        let left = cx - medianWidth / 2;
+        let right = cx + medianWidth / 2;
+        for (const col of columns) {
+          if (col.right <= cx && col.right > left) left = col.right;
+          if (col.left >= cx && col.left < right) right = col.left;
+        }
+        const vCol = { index: 1000 + colBuckets.size, cx, left, right, contactY, virtual: true };
+        colBuckets.set(vCol, []);
+        return vCol;
       };
 
-      const hits = [];
-      for (let i = 0; i < colRows.length; i++) {
-        const row = colRows[i];
-        if (col.contactY && row.y >= col.contactY - 4) continue;
-        if (matchesTokens(row.str)) {
-          hits.push({ y: row.y });
-        } else if (
-          i + 1 < colRows.length &&
-          colRows[i + 1].y - row.y <= 16 &&
-          (!col.contactY || colRows[i + 1].y < col.contactY - 4) &&
-          matchesTokens(`${row.str} ${colRows[i + 1].str}`)
-        ) {
-          hits.push({ y: row.y });
-          i++;
-        }
+      for (const col of columns) colBuckets.set(col, []);
+      for (const it of horizItems) {
+        if (it.y > viewport.height - 26 && /planning\s+hebdomadaire/i.test(normalizeText(it.str))) continue;
+        const col = getOrCreateColForX(it.cx);
+        colBuckets.get(col).push(it);
       }
 
-      if (!hits.length) continue;
+      for (const [col, colHorizItems] of colBuckets.entries()) {
+        if (!colHorizItems.length) continue;
 
-      const colSlanted = headerSlanted.filter((s) => s.xBase >= col.left - 4 && s.xBase <= col.right + 4);
-      const slantedLines = reconstructSlantedLines(colSlanted);
+        const rowMap = [];
+        for (const it of colHorizItems) {
+          let r = rowMap.find((x) => Math.abs(x.y - it.y) <= 5);
+          if (!r) {
+            r = { y: it.y, items: [] };
+            rowMap.push(r);
+          }
+          r.items.push(it);
+        }
+        const colRows = rowMap
+          .map((r) => {
+            r.items.sort((a, b) => a.x - b.x);
+            return {
+              y: r.y,
+              str: r.items.map((x) => x.str).join(' ').replace(/\s+/g, ' ').trim()
+            };
+          })
+          .sort((a, b) => a.y - b.y);
 
-      // 1. Ville dans l'en-tête en biais recomposé (gère aussi les noms multi-lignes et exclut Nord-Pas-de-Calais)
-      let city = slantedLines.length ? matchFrenchCityInText(slantedLines.join(' ')) : '';
-
-      // 2. Si aucune ville dans l'en-tête en biais, vérifie la sous-ligne horizontale dédiée (ex. "GRETZ") par correspondance exacte
-      if (!city) {
+        const hits = [];
         for (let i = 0; i < colRows.length; i++) {
-          const r = colRows[i];
-          if (r.y >= hits[0].y - 4) break;
-          if (headerBottomY && r.y > headerBottomY + 42) break;
-          const next = colRows[i + 1];
-          const followedByPlate = next && (next.y - r.y <= 18) && isPlateText(next.str);
-          if (followedByPlate || isPlateText(r.str)) continue;
-          if (/\b(?:lundi|mardi|mercredi|jeudi|vendredi|samedi)\b/i.test(normalizeText(r.str))) continue;
-          const exactNorm = normCityStr(r.str);
-          if (exactNorm && !AMBIGUOUS_SINGLE_WORDS.has(exactNorm) && FRENCH_CITIES_MAP.has(exactNorm)) {
-            city = FRENCH_CITIES_MAP.get(exactNorm);
-            break;
+          const row = colRows[i];
+          if (col.contactY && row.y >= col.contactY - 4) continue;
+          if (matchesTokens(row.str)) {
+            hits.push({ y: row.y });
+          } else if (
+            normalizedTokens.length >= 2 &&
+            i + 1 < colRows.length &&
+            colRows[i + 1].y - row.y <= 16 &&
+            (!col.contactY || colRows[i + 1].y < col.contactY - 4)
+          ) {
+            // N'associe deux lignes consécutives que si elles correspondent à un même nom coupé sur 2 lignes
+            const w1 = extractNameWords(row.str);
+            const w2 = extractNameWords(colRows[i + 1].str);
+            const line1Fits = w1.length > 0 && w1.some((w) => userTokenSet.has(w)) && w1.every((w) => userTokenSet.has(w) || w.length <= 2);
+            const line2Fits = w2.length > 0 && w2.some((w) => userTokenSet.has(w)) && w2.every((w) => userTokenSet.has(w) || w.length <= 2);
+            if (line1Fits && line2Fits && matchesTokens(`${row.str} ${colRows[i + 1].str}`)) {
+              hits.push({ y: row.y });
+              i++;
+            }
           }
         }
+
+        if (!hits.length) continue;
+
+        const colSlanted = headerSlanted.filter((s) => s.xBase >= col.left - 4 && s.xBase <= col.right + 4);
+        const slantedLines = reconstructSlantedLines(colSlanted);
+
+        // 1. Ville dans l'en-tête en biais recomposé (gère aussi les noms multi-lignes et exclut Nord-Pas-de-Calais)
+        let city = slantedLines.length ? matchFrenchCityInText(slantedLines.join(' ')) : '';
+
+        // 2. Si aucune ville dans l'en-tête en biais, vérifie la sous-ligne horizontale dédiée (ex. "GRETZ") par correspondance exacte
+        if (!city) {
+          for (let i = 0; i < colRows.length; i++) {
+            const r = colRows[i];
+            if (r.y >= hits[0].y - 4) break;
+            if (headerBottomY && r.y > headerBottomY + 42) break;
+            const next = colRows[i + 1];
+            const followedByPlate = next && (next.y - r.y <= 18) && isPlateText(next.str);
+            if (followedByPlate || isPlateText(r.str)) continue;
+            if (/\b(?:lundi|mardi|mercredi|jeudi|vendredi|samedi)\b/i.test(normalizeText(r.str))) continue;
+            const exactNorm = normCityStr(r.str);
+            if (exactNorm && !AMBIGUOUS_SINGLE_WORDS.has(exactNorm) && FRENCH_CITIES_MAP.has(exactNorm)) {
+              city = FRENCH_CITIES_MAP.get(exactNorm);
+              break;
+            }
+          }
+        }
+
+        // 3. Numéro de chantier à 3 chiffres (repli si aucune ville n'est écrite)
+        const code3 = extractSiteCode3(slantedLines);
+
+        // 4. Régime Jour / Nuit de cette colonne
+        const shiftRow = colRows.find((r) => /travaux\s*de\s*:\s*(jour|nuit)/i.test(normalizeText(r.str)))
+          || colRows.find((r) => col.contactY && r.y >= col.contactY && /\b(jour|nuit)\b/i.test(normalizeText(r.str)));
+        const shiftMatch = shiftRow ? normalizeText(shiftRow.str).match(/\b(jour|nuit)\b/i) : null;
+        const shift = shiftMatch ? capitalizeFirst(shiftMatch[1].toLowerCase()) : '';
+
+        const label = city || code3 || extractSpecialStatus(slantedLines);
+        if (!label) continue;
+
+        for (const hit of hits) {
+          const daysLabel = extractDaysForHit(colRows, hit.y, col.contactY);
+          results.push({
+            label,
+            city,
+            code3,
+            shift,
+            daysLabel,
+            orderX: col.cx
+          });
+        }
       }
-
-      // 3. Numéro de chantier à 3 chiffres (repli si aucune ville n'est écrite)
-      const code3 = extractSiteCode3(slantedLines);
-
-      // 4. Régime Jour / Nuit de cette colonne
-      const shiftRow = colRows.find((r) => /travaux\s*de\s*:\s*(jour|nuit)/i.test(normalizeText(r.str)))
-        || colRows.find((r) => col.contactY && r.y >= col.contactY && /\b(jour|nuit)\b/i.test(normalizeText(r.str)));
-      const shiftMatch = shiftRow ? normalizeText(shiftRow.str).match(/\b(jour|nuit)\b/i) : null;
-      const shift = shiftMatch ? capitalizeFirst(shiftMatch[1].toLowerCase()) : '';
-
-      const label = city || code3 || extractSpecialStatus(slantedLines);
-      if (!label) continue;
-
-      for (const hit of hits) {
-        const daysLabel = extractDaysForHit(colRows, hit.y, col.contactY);
-        results.push({
-          label,
-          city,
-          code3,
-          shift,
-          daysLabel,
-          orderX: col.cx
-        });
-      }
-    }
     }
   } finally {
     await pdf.destroy().catch(() => {});

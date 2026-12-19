@@ -12,6 +12,8 @@
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js" defer></script>
   <!-- Lecteur PDF automatique (PDF.js) -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" defer></script>
+  <!-- Envoi d'e-mails direct (EmailJS) -->
+  <script src="https://cdn.jsdelivr.net/npm/@emailjs/browser@4/dist/email.min.js" defer></script>
   <script src="js/db.js" defer></script>
   <script src="js/cities-fr.js" defer></script>
   <script src="js/app.js" defer></script>
@@ -865,14 +867,42 @@
               <div class="field mt-12"><label>Précisions / motif (si Autre — 100 caractères max.)</label><textarea id="leaveNote" maxlength="100" placeholder="Facultatif"></textarea></div>
 
               <div class="mt-16">
-                <h3 style="margin-bottom:6px;">Signature du salarié</h3>
-                <p class="muted" style="margin-top:0;font-size:13px;">Signe à la souris ou au doigt.</p>
-                <canvas id="leaveSignature" width="900" height="240" aria-label="Zone de signature manuscrite" style="display:block;width:100%;max-width:520px;height:auto;background:#fff;border-radius:14px;touch-action:none;border:1px solid var(--border-strong);"></canvas>
-                <div class="actions mt-12">
-                  <button type="button" id="clearLeaveSignature">Effacer la signature</button>
+                <h3 style="margin-bottom:10px;">Signature du salarié</h3>
+                <div class="sig-grid">
+                  <div id="sigDrawBox" class="sig-box">
+                    <div class="sig-box-head">
+                      <strong>Dessiner à l'écran</strong>
+                      <span id="sigDrawBadge" class="tag peach hidden">Utilisée</span>
+                    </div>
+                    <small class="muted">Signe à la souris ou au doigt.</small>
+                    <canvas id="leaveSignature" class="sig-canvas" width="900" height="240" aria-label="Zone de signature manuscrite"></canvas>
+                    <div class="actions">
+                      <button type="button" id="clearLeaveSignature">Effacer le dessin</button>
+                    </div>
+                  </div>
+
+                  <div id="sigUploadBox" class="sig-box">
+                    <div class="sig-box-head">
+                      <strong>Importer une signature (PNG / JPG)</strong>
+                      <span id="sigUploadBadge" class="tag peach hidden">Utilisée</span>
+                    </div>
+                    <small class="muted">Signe sur une feuille blanche, prends-la en photo puis importe-la.</small>
+                    <div id="sigUploadPreview" class="sig-upload-preview">
+                      <span>Aucune signature importée</span>
+                    </div>
+                    <div class="actions">
+                      <label class="btn" style="margin-bottom:0;">Importer (PNG / JPG)<input type="file" id="leaveSigUpload" accept="image/png,image/jpeg,.png,.jpg,.jpeg" hidden></label>
+                      <button type="button" id="useUploadedSigBtn" class="hidden">Utiliser cette image</button>
+                      <button type="button" id="removeUploadedSigBtn" class="danger hidden">Supprimer</button>
+                    </div>
+                    <p id="sigUploadStatus" class="muted" style="margin:0;font-size:12.5px;min-height:18px;"></p>
+                  </div>
+                </div>
+
+                <div class="actions mt-16">
                   <button type="submit" class="primary">Préparer la demande</button>
                   <button type="button" id="cancelLeave" class="danger">Annuler la demande</button>
-                  <button type="button" onclick="printLeave()">Imprimer / PDF</button>
+                  <button type="button" onclick="printLeave()">Imprimer / Enregistrer en PDF</button>
                   <button type="button" onclick="draftLeaveMail()">Préparer le mail</button>
                 </div>
               </div>
@@ -919,7 +949,7 @@
 
             <div class="actions mt-16">
               <button type="button" class="primary" onclick="preview31()">Visualiser mon rapport</button>
-              <button type="button" onclick="print31()">Imprimer / PDF</button>
+              <button type="button" onclick="print31()">Imprimer / Enregistrer en PDF</button>
               <button type="button" onclick="mail31()">Préparer le mail</button>
             </div>
 
@@ -970,6 +1000,8 @@
           <div id="panel-account-profile">
             <div class="card">
               <h3>Profil connecté</h3>
+              <p class="muted">Prénom : <strong id="accountFirstName" style="color:var(--txt);">—</strong></p>
+              <p class="muted">Nom : <strong id="accountLastName" style="color:var(--txt);">—</strong></p>
               <p class="muted">Adresse e-mail : <strong id="accountEmail" style="color:var(--txt);">—</strong></p>
               <p class="muted">Rôle : <strong id="accountRole" style="color:var(--peach);">—</strong></p>
               <div class="row mt-12" style="align-items:center;">
@@ -1075,7 +1107,8 @@
                 <label for="bugDescription">Description</label>
                 <textarea id="bugDescription" rows="5" required></textarea>
               </div>
-              <button type="submit" class="primary mt-12">Envoyer</button>
+              <button type="submit" id="bugSubmitBtn" class="primary mt-12">Envoyer</button>
+              <p id="bugReportStatus" class="muted mt-8" style="min-height:20px;margin-bottom:0;"></p>
             </form>
           </div>
         </section>

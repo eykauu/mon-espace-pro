@@ -45,6 +45,8 @@ let currentLocalModalPageUrl = null;
 let leaveMailText = '';
 let sigDown = false;
 let sigInk = false;
+let uploadedSigDataUrl = '';
+let sigSource = 'draw';
 let draft30 = [];
 let activeClaimId = null;
 let cmpLoadSeq = 0;
@@ -56,6 +58,11 @@ const openArchiveFolders = new Set();
 const REPORT_OK_BADGE = '<span class="report-ok" title="Rapport journalier enregistré"><svg class="report-ok-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.5 2.3 2.3 4.7-5.1"/></svg>Rapport enregistré</span>';
 const NON_WORKED_TYPES = ['Congé', 'Congé payé', 'Congé sans solde', 'Absence non rémunérée'];
 const BUG_REPORT_EMAIL = 'maxime.degraeve@fs-signaling.fr';
+const EMAILJS_CONFIG = {
+  publicKey: 'TA_PUBLIC_KEY',
+  serviceId: 'TON_SERVICE_ID',
+  templateId: 'TON_TEMPLATE_ID'
+};
 
 const $ = (id) => document.getElementById(id);
 const isAdmin = () => userProfile?.role === 'admin';
@@ -556,6 +563,8 @@ function clearSessionState() {
   leaveMailText = '';
   sigDown = false;
   sigInk = false;
+  uploadedSigDataUrl = '';
+  sigSource = 'draw';
   draft30 = [];
   planSiteCache.clear();
   openArchiveFolders.clear();
@@ -568,7 +577,13 @@ function clearSessionState() {
   if ($('leaveLastName')) $('leaveLastName').value = '';
   if ($('leaveFirstName')) $('leaveFirstName').value = '';
   if ($('leavePreview')) $('leavePreview').replaceChildren();
+  if ($('leaveSigUpload')) $('leaveSigUpload').value = '';
+  if ($('sigUploadStatus')) $('sigUploadStatus').textContent = '';
+  if (typeof renderUploadedSignatureUI === 'function') renderUploadedSignatureUI();
+  if ($('accountFirstName')) $('accountFirstName').textContent = '—';
+  if ($('accountLastName')) $('accountLastName').textContent = '—';
   if ($('bugReportForm')) $('bugReportForm').reset();
+  if ($('bugReportStatus')) $('bugReportStatus').textContent = '';
   const sigEl = $('leaveSignature');
   if (sigEl) {
     const ctx = sigEl.getContext('2d');
@@ -695,9 +710,34 @@ auth.onAuthStateChanged(async (user) => {
   }
 });
 
+function deriveIdentityFromEmail(emailStr) {
+  const email = String(emailStr || '').trim();
+  const local = email.split('@')[0] || '';
+  const rawParts = local
+    .replace(/\d+/g, ' ')
+    .split(/[._-]+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const formatNamePart = (p) => capitalizeFirst(String(p || '').toLowerCase());
+  const firstName = rawParts[0] ? formatNamePart(rawParts[0]) : '';
+  const lastName = rawParts.length > 1 ? rawParts.slice(1).map(formatNamePart).join(' ') : '';
+  const tokens = rawParts
+    .map((p) => normalizeText(p).replace(/[^a-z0-9]/g, '').trim())
+    .filter((t) => t.length >= 2);
+  return { email, firstName, lastName, tokens };
+}
+
+function getAccountIdentity() {
+  const email = String(userProfile?.email || currentUser?.email || '').trim();
+  return deriveIdentityFromEmail(email);
+}
+
 function applyRoleUI() {
   const admin = isAdmin();
   const roleLabel = admin ? 'Administrateur' : 'Utilisateur';
+  const id = getAccountIdentity();
+  if ($('accountFirstName')) $('accountFirstName').textContent = id.firstName || '—';
+  if ($('accountLastName')) $('accountLastName').textContent = id.lastName || '—';
   if ($('accountEmail')) $('accountEmail').textContent = userProfile.email || '—';
   if ($('accountRole')) $('accountRole').textContent = roleLabel;
   if ($('accountRoleBadge')) $('accountRoleBadge').textContent = roleLabel;
@@ -923,6 +963,7 @@ function renderPage(pageId) {
       break;
     case 'admin':
       fillLeaveIdentityIfEmpty();
+      renderUploadedSignatureUI();
       renderAdminDocs();
       break;
     case 'reports':
@@ -930,6 +971,7 @@ function renderPage(pageId) {
       renderSites();
       break;
     case 'account':
+      applyRoleUI();
       renderInvites();
       break;
     case 'settings':
@@ -963,12 +1005,14 @@ function renderAll(skipCmp = false) {
   renderTimes();
   renderSalary();
   renderDocs();
+  renderUploadedSignatureUI();
   renderAdminDocs();
   renderSites();
   listDaily29();
   renderCibtp();
   renderPayslips();
   claimRender();
+  applyRoleUI();
   renderInvites();
   syncPointage();
   updateSettingsPreview();
@@ -1259,14 +1303,8 @@ $('annualForm').addEventListener('submit', async (e) => {
   }
 });
 
-function getUserNameTokensFromEmail() {
-  const email = String(userProfile?.email || currentUser?.email || '').trim();
-  const local = email.split('@')[0] || '';
-  return normalizeText(local)
-    .replace(/\d+/g, ' ')
-    .split(/[._-]+/)
-    .map((t) => t.trim())
-    .filter((t) => t.length >= 2);
+function getUserNameTokens() {
+  return [...new Set(getAccountIdentity().tokens)];
 }
 
 function getSelectedWeekBounds() {
@@ -1298,13 +1336,14 @@ function formatPlanningDaysShort(raw) {
 }
 
 function getPlanSiteCacheKey(plan) {
-  const tokens = getUserNameTokensFromEmail();
+  const uid = userProfile?.uid || currentUser?.uid || '';
+  const tokens = getUserNameTokens();
   if (!plan || !tokens.length) return '';
-  return `${plan.id}:${tokens.join('_')}:v5`;
+  return `${uid}:${plan.id}:${tokens.join('_')}:v6`;
 }
 
 async function resolveUserSiteFromPlanning(plan) {
-  const tokens = getUserNameTokensFromEmail();
+  const tokens = getUserNameTokens();
   const cacheKey = getPlanSiteCacheKey(plan);
   if (!cacheKey || typeof parseUserSitesFromPlanningFile !== 'function') return null;
 
@@ -3055,8 +3094,7 @@ function renderTimes() {
     },
     '<div class="empty">Aucun pointage enregistré.</div>'
   );
-}
-/* =========================================
+}/* =========================================
    SALAIRE (4 ONGLETS, DÉTAIL HEURES & IMPORT PDF AUTOMATIQUE)
    ========================================= */
 window.payTab = (tab) => {
@@ -3345,38 +3383,38 @@ async function extractPdfLines(file) {
   const allLines = [];
   try {
     for (let p = 1; p <= pdf.numPages; p++) {
-    const page = await pdf.getPage(p);
-    const content = await page.getTextContent();
-    const rows = [];
-    for (const item of content.items) {
-      const str = fixPdfEncoding(String(item.str || '')).replace(/\u00a0|\u202f/g, ' ').replace(/\s+/g, ' ').trim();
-      if (!str) continue;
-      const x = item.transform ? item.transform[4] : 0;
-      const y = item.transform ? item.transform[5] : 0;
-      const w = Number(item.width) || 0;
-      let row = rows.find((r) => Math.abs(r.y - y) <= 4.5);
-      if (!row) {
-        row = { y, items: [] };
-        rows.push(row);
-      }
-      row.items.push({ x, w, str });
-    }
-    rows.sort((a, b) => b.y - a.y);
-    for (const row of rows) {
-      row.items.sort((a, b) => a.x - b.x);
-      let line = '';
-      for (let i = 0; i < row.items.length; i++) {
-        const cur = row.items[i];
-        if (i === 0) {
-          line = cur.str;
-        } else {
-          const prev = row.items[i - 1];
-          const gap = cur.x - (prev.x + prev.w);
-          line += (gap > 12 ? ' | ' : ' ') + cur.str;
+      const page = await pdf.getPage(p);
+      const content = await page.getTextContent();
+      const rows = [];
+      for (const item of content.items) {
+        const str = fixPdfEncoding(String(item.str || '')).replace(/\u00a0|\u202f/g, ' ').replace(/\s+/g, ' ').trim();
+        if (!str) continue;
+        const x = item.transform ? item.transform[4] : 0;
+        const y = item.transform ? item.transform[5] : 0;
+        const w = Number(item.width) || 0;
+        let row = rows.find((r) => Math.abs(r.y - y) <= 4.5);
+        if (!row) {
+          row = { y, items: [] };
+          rows.push(row);
         }
+        row.items.push({ x, w, str });
       }
-      if (line.trim()) allLines.push(line.trim());
-    }
+      rows.sort((a, b) => b.y - a.y);
+      for (const row of rows) {
+        row.items.sort((a, b) => a.x - b.x);
+        let line = '';
+        for (let i = 0; i < row.items.length; i++) {
+          const cur = row.items[i];
+          if (i === 0) {
+            line = cur.str;
+          } else {
+            const prev = row.items[i - 1];
+            const gap = cur.x - (prev.x + prev.w);
+            line += (gap > 12 ? ' | ' : ' ') + cur.str;
+          }
+        }
+        if (line.trim()) allLines.push(line.trim());
+      }
     }
   } finally {
     await pdf.destroy().catch(() => {});
@@ -4061,50 +4099,23 @@ async function syncLinkedPaidLeaveEntries(leaveId, start, end, expanded) {
   }
 }
 
-function fillLeaveIdentityIfEmpty() {
+function fillLeaveIdentityIfEmpty(force = false) {
   const lastEl = $('leaveLastName');
   const firstEl = $('leaveFirstName');
   if (!lastEl || !firstEl) return;
 
-  if (!lastEl.value.trim() && settings.leaveLastName) {
-    lastEl.value = settings.leaveLastName;
+  const id = getAccountIdentity();
+  if ((force || !lastEl.value.trim()) && id.lastName) {
+    lastEl.value = id.lastName;
   }
-  if (!firstEl.value.trim() && settings.leaveFirstName) {
-    firstEl.value = settings.leaveFirstName;
-  }
-
-  if (!lastEl.value.trim() || !firstEl.value.trim()) {
-    const emailLocal = String(userProfile?.email || currentUser?.email || '').split('@')[0] || '';
-    const parts = emailLocal.split(/[._-]+/).filter(Boolean);
-    if (!firstEl.value.trim() && parts[0]) {
-      firstEl.value = capitalizeFirst(parts[0]);
-    }
-    if (!lastEl.value.trim() && parts.length > 1) {
-      lastEl.value = parts.slice(1).join(' ').toUpperCase();
-    }
+  if ((force || !firstEl.value.trim()) && id.firstName) {
+    firstEl.value = id.firstName;
   }
 }
 
-['leaveLastName', 'leaveFirstName'].forEach((id) => {
-  if ($(id)) {
-    $(id).addEventListener('change', async () => {
-      settings = {
-        ...settings,
-        leaveLastName: $('leaveLastName')?.value.trim() || '',
-        leaveFirstName: $('leaveFirstName')?.value.trim() || ''
-      };
-      try {
-        await saveSettingsToStorage(settings);
-      } catch (err) {
-        console.warn('Sauvegarde nom/prénom impossible :', err);
-      }
-    });
-  }
-});
-
 function goToLeaveSheetAfterCibtp(start, end, days) {
   goToPage('admin');
-  fillLeaveIdentityIfEmpty();
+  fillLeaveIdentityIfEmpty(true);
 
   if ($('leaveType')) $('leaveType').value = 'Congé payé*';
   if ($('leaveStart')) $('leaveStart').value = start || '';
@@ -4909,7 +4920,7 @@ function searchDocs() {
 $('docSearch').addEventListener('input', searchDocs);
 
 /* =========================================
-   ADMINISTRATIF : CONGÉS FS SIGNALING (SVG A4 EXACT), SIGNATURE & DOCS
+   ADMINISTRATIF : CONGÉS FS SIGNALING (SVG A4 EXACT), SIGNATURE (DESSIN + PHOTO) & DOCS
    ========================================= */
 const sigCanvas = $('leaveSignature'), sigCtx = sigCanvas.getContext('2d');
 sigCtx.strokeStyle = '#172334';
@@ -4924,8 +4935,141 @@ const sigPt = (e) => {
 };
 
 function invalidateLeave() {
-  $('leavePreview').replaceChildren();
+  if ($('leavePreview')) $('leavePreview').replaceChildren();
   leaveMailText = '';
+}
+
+function renderUploadedSignatureUI() {
+  const hasUpload = Boolean(uploadedSigDataUrl);
+  const usingUpload = sigSource === 'upload' && hasUpload;
+  const usingDraw = sigSource === 'draw' && sigInk;
+
+  if ($('sigDrawBox')) $('sigDrawBox').classList.toggle('active-sig', usingDraw);
+  if ($('sigUploadBox')) $('sigUploadBox').classList.toggle('active-sig', usingUpload);
+  if ($('sigDrawBadge')) $('sigDrawBadge').classList.toggle('hidden', !usingDraw);
+  if ($('sigUploadBadge')) $('sigUploadBadge').classList.toggle('hidden', !usingUpload);
+  if ($('useUploadedSigBtn')) $('useUploadedSigBtn').classList.toggle('hidden', !hasUpload || usingUpload);
+  if ($('removeUploadedSigBtn')) $('removeUploadedSigBtn').classList.toggle('hidden', !hasUpload);
+
+  const prev = $('sigUploadPreview');
+  if (prev) {
+    prev.innerHTML = hasUpload
+      ? `<img src="${uploadedSigDataUrl}" alt="Signature importée">`
+      : '<span>Aucune signature importée</span>';
+  }
+}
+
+function loadImageFromFile(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(img);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("Impossible de lire l'image."));
+    };
+    img.src = url;
+  });
+}
+
+async function processUploadedSignatureFile(file) {
+  const img = await loadImageFromFile(file);
+  const maxDim = 900;
+  const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+  const w = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
+  const h = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
+
+  const work = document.createElement('canvas');
+  work.width = w;
+  work.height = h;
+  const ctx = work.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(img, 0, 0, w, h);
+
+  const imgData = ctx.getImageData(0, 0, w, h);
+  const data = imgData.data;
+
+  // Estime la luminosité du fond papier à partir des bordures (robuste aux ombres / photos)
+  const borderLums = [];
+  const stepX = Math.max(1, Math.floor(w / 60));
+  const stepY = Math.max(1, Math.floor(h / 60));
+  for (let x = 0; x < w; x += stepX) {
+    for (const y of [0, Math.min(h - 1, 2), Math.max(0, h - 3), h - 1]) {
+      const idx = (y * w + x) * 4;
+      if (data[idx + 3] > 20) {
+        borderLums.push(0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2]);
+      }
+    }
+  }
+  for (let y = 0; y < h; y += stepY) {
+    for (const x of [0, Math.min(w - 1, 2), Math.max(0, w - 3), w - 1]) {
+      const idx = (y * w + x) * 4;
+      if (data[idx + 3] > 20) {
+        borderLums.push(0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2]);
+      }
+    }
+  }
+  borderLums.sort((a, b) => a - b);
+  const bgLum = borderLums.length ? borderLums[Math.floor(borderLums.length * 0.5)] : 240;
+  const whiteCut = Math.max(115, bgLum - 22);
+  const inkCut = Math.max(40, whiteCut - 75);
+
+  let minX = w, minY = h, maxX = -1, maxY = -1;
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const idx = (y * w + x) * 4;
+      const a = data[idx + 3];
+      if (a < 15) {
+        data[idx + 3] = 0;
+        continue;
+      }
+      const r = data[idx], g = data[idx + 1], b = data[idx + 2];
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+
+      if (lum >= whiteCut) {
+        data[idx + 3] = 0;
+      } else {
+        const strength = lum <= inkCut ? 1 : (whiteCut - lum) / Math.max(1, whiteCut - inkCut);
+        const newAlpha = Math.round(Math.min(255, Math.max(0, strength * a)));
+        data[idx] = 23;
+        data[idx + 1] = 35;
+        data[idx + 2] = 52;
+        data[idx + 3] = newAlpha;
+        if (newAlpha > 35) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+  }
+  ctx.putImageData(imgData, 0, 0);
+
+  if (maxX < minX || maxY < minY) {
+    throw new Error("Aucun trait de signature détecté. Prends une photo bien contrastée sur feuille blanche.");
+  }
+
+  const pad = 12;
+  const cropX = Math.max(0, minX - pad);
+  const cropY = Math.max(0, minY - pad);
+  const cropW = Math.min(w - cropX, maxX - minX + pad * 2);
+  const cropH = Math.min(h - cropY, maxY - minY + pad * 2);
+
+  // Redimensionne dans un cadre propre (max 640x200) pour rester léger dans Firestore
+  const fit = Math.min(1, 640 / cropW, 200 / cropH);
+  const out = document.createElement('canvas');
+  out.width = Math.max(1, Math.round(cropW * fit));
+  out.height = Math.max(1, Math.round(cropH * fit));
+  const outCtx = out.getContext('2d');
+  outCtx.imageSmoothingEnabled = true;
+  outCtx.imageSmoothingQuality = 'high';
+  outCtx.drawImage(work, cropX, cropY, cropW, cropH, 0, 0, out.width, out.height);
+
+  return out.toDataURL('image/png');
 }
 
 sigCanvas.addEventListener('pointerdown', (e) => {
@@ -4934,6 +5078,8 @@ sigCanvas.addEventListener('pointerdown', (e) => {
   sigCanvas.setPointerCapture(e.pointerId);
   sigDown = true;
   sigInk = true;
+  sigSource = 'draw';
+  renderUploadedSignatureUI();
   invalidateLeave();
   const [x, y] = sigPt(e);
   sigCtx.beginPath();
@@ -4952,8 +5098,78 @@ sigCanvas.addEventListener('pointermove', (e) => {
 $('clearLeaveSignature').addEventListener('click', () => {
   sigCtx.clearRect(0, 0, sigCanvas.width, sigCanvas.height);
   sigInk = false;
+  if (uploadedSigDataUrl) sigSource = 'upload';
+  renderUploadedSignatureUI();
   invalidateLeave();
 });
+
+if ($('leaveSigUpload')) {
+  $('leaveSigUpload').addEventListener('change', async (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    const statusEl = $('sigUploadStatus');
+    if (statusEl) {
+      statusEl.style.color = 'var(--muted)';
+      statusEl.textContent = 'Nettoyage du fond papier et enregistrement...';
+    }
+    try {
+      if (!/^image\/(png|jpeg)$/i.test(f.type) && !/\.(png|jpe?g)$/i.test(f.name)) {
+        throw new Error('Format non supporté : utilise un fichier PNG ou JPG.');
+      }
+      const dataUrl = await processUploadedSignatureFile(f);
+      uploadedSigDataUrl = dataUrl;
+      sigSource = 'upload';
+      settings = { ...settings, savedSignatureDataUrl: dataUrl };
+      await saveSettingsToStorage(settings);
+      renderUploadedSignatureUI();
+      invalidateLeave();
+      if (statusEl) {
+        statusEl.style.color = 'var(--peach)';
+        statusEl.textContent = '✓ Signature nettoyée et mémorisée sur ton compte.';
+      }
+    } catch (err) {
+      console.error(err);
+      if (statusEl) {
+        statusEl.style.color = 'var(--danger-txt)';
+        statusEl.textContent = err.message || "Erreur lors de l'import de la signature.";
+      }
+    } finally {
+      e.target.value = '';
+    }
+  });
+}
+
+if ($('useUploadedSigBtn')) {
+  $('useUploadedSigBtn').addEventListener('click', () => {
+    if (!uploadedSigDataUrl) return;
+    sigSource = 'upload';
+    renderUploadedSignatureUI();
+    invalidateLeave();
+  });
+}
+
+if ($('removeUploadedSigBtn')) {
+  $('removeUploadedSigBtn').addEventListener('click', async () => {
+    if (!uploadedSigDataUrl || !confirm('Supprimer ta signature importée ?')) return;
+    const statusEl = $('sigUploadStatus');
+    try {
+      uploadedSigDataUrl = '';
+      if (sigSource === 'upload') sigSource = 'draw';
+      settings = { ...settings, savedSignatureDataUrl: '' };
+      await saveSettingsToStorage(settings);
+      renderUploadedSignatureUI();
+      invalidateLeave();
+      if (statusEl) {
+        statusEl.style.color = 'var(--muted)';
+        statusEl.textContent = 'Signature importée supprimée.';
+      }
+    } catch (err) {
+      console.error(err);
+      alert(`Erreur lors de la suppression : ${err.message || err}`);
+    }
+  });
+}
+
 $('leaveForm').addEventListener('input', invalidateLeave);
 
 function leaveEaster(y) {
@@ -4990,12 +5206,9 @@ function updateLeaveDays() {
 
 $('cancelLeave').addEventListener('click', () => {
   if (!confirm('Annuler cette demande ?')) return;
-  const last = $('leaveLastName') ? $('leaveLastName').value : '';
-  const first = $('leaveFirstName') ? $('leaveFirstName').value : '';
   $('leaveForm').reset();
   if ($('leaveEnd')) $('leaveEnd').min = '';
-  if ($('leaveLastName')) $('leaveLastName').value = last;
-  if ($('leaveFirstName')) $('leaveFirstName').value = first;
+  fillLeaveIdentityIfEmpty(true);
   $('clearLeaveSignature').click();
 });
 
@@ -5022,7 +5235,7 @@ function buildFsLeaveSvg({ lastName, firstName, leaveType, startSlash, endSlash,
     svg += `<text x="${x}" y="${y}" dominant-baseline="hanging" font-family="Arial, Helvetica, sans-serif" font-size="${size}" fill="#172334">${esc(text)}</text>`;
   }
   if (sigDataUrl) {
-    svg += `<image href="${sigDataUrl}" x="130" y="373" width="190" height="55"/>`;
+    svg += `<image href="${sigDataUrl}" x="130" y="373" width="190" height="55" preserveAspectRatio="xMidYMid meet"/>`;
   }
   svg += '</svg>';
   return svg;
@@ -5032,7 +5245,13 @@ $('leaveForm').addEventListener('submit', (e) => {
   e.preventDefault();
   try {
     if ($('leaveEnd').value < $('leaveStart').value) { alert('Dates invalides.'); return; }
-    if (!sigInk) { alert('Signe la demande avant de la préparer.'); return; }
+    const activeSigDataUrl = (sigSource === 'upload' && uploadedSigDataUrl)
+      ? uploadedSigDataUrl
+      : (sigInk ? sigCanvas.toDataURL('image/png') : (uploadedSigDataUrl || ''));
+    if (!activeSigDataUrl) {
+      alert('Dessine ta signature ou importe une image (PNG / JPG) avant de préparer la demande.');
+      return;
+    }
 
     const lastName = $('leaveLastName') ? $('leaveLastName').value.trim() : '';
     const firstName = $('leaveFirstName') ? $('leaveFirstName').value.trim() : '';
@@ -5045,11 +5264,10 @@ $('leaveForm').addEventListener('submit', (e) => {
       alert('Précisions trop longues pour le formulaire : limite de 100 caractères.');
       return;
     }
-    const sigDataUrl = sigCanvas.toDataURL('image/png');
 
     leaveMailText = `Demande d'absence (${leaveType}) pour ${lastName} ${firstName} du ${startSlash} au ${endSlash} inclus.${note ? '\n' + note : ''}`;
     $('leavePreview').innerHTML = buildFsLeaveSvg({
-      lastName, firstName, leaveType, startSlash, endSlash, todaySlash, note, sigDataUrl
+      lastName, firstName, leaveType, startSlash, endSlash, todaySlash, note, sigDataUrl: activeSigDataUrl
     }) + '<p class="muted mt-8" style="text-align:center;font-size:12px;">Formulaire FS original complété, à vérifier et joindre au mail.</p>';
     $('leavePreview').scrollIntoView({ behavior: 'smooth' });
   } catch (err) {
@@ -5617,7 +5835,16 @@ $('importFile').addEventListener('change', async (e) => {
       await importItemsBatch(filteredItems);
     }
     if (data.settings && typeof data.settings === 'object') {
-      settings = { ...DEFAULT_SETTINGS, ...data.settings };
+      const importedSettings = { ...data.settings };
+      delete importedSettings.leaveFirstName;
+      delete importedSettings.leaveLastName;
+      delete importedSettings.identityConfirmedFor;
+      delete importedSettings.savedSignatureDataUrl;
+      settings = {
+        ...DEFAULT_SETTINGS,
+        ...importedSettings,
+        savedSignatureDataUrl: settings.savedSignatureDataUrl || ''
+      };
       await saveSettingsToStorage(settings);
       $('rate').value = settings.rate;
       $('nightRate').value = settings.nightRate;
@@ -5637,16 +5864,38 @@ $('importFile').addEventListener('change', async (e) => {
 });
 
 if ($('bugReportForm')) {
-  $('bugReportForm').addEventListener('submit', (e) => {
+  $('bugReportForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const type = $('bugType')?.value || 'Bug';
     const subject = $('bugSubject').value.trim();
     const desc = $('bugDescription').value.trim();
+    const statusEl = $('bugReportStatus');
+    const submitBtn = $('bugSubmitBtn');
     if (!subject || !desc) return;
 
+    const setBugStatus = (msg, isErr = false) => {
+      if (!statusEl) return;
+      statusEl.textContent = msg;
+      statusEl.style.color = isErr ? 'var(--danger-txt)' : 'var(--peach)';
+    };
+
+    if (!window.emailjs) {
+      setBugStatus("Service d'envoi indisponible (vérifie ta connexion).", true);
+      return;
+    }
+    if (
+      !EMAILJS_CONFIG.publicKey || EMAILJS_CONFIG.publicKey.startsWith('TA_') ||
+      !EMAILJS_CONFIG.serviceId || EMAILJS_CONFIG.serviceId.startsWith('TON_') ||
+      !EMAILJS_CONFIG.templateId || EMAILJS_CONFIG.templateId.startsWith('TON_')
+    ) {
+      setBugStatus('EmailJS non configuré : renseigne tes identifiants dans app.js.', true);
+      return;
+    }
+
     const isImprovement = type === 'Amélioration';
+    const id = getAccountIdentity();
     const reporterEmail = userProfile?.email || currentUser?.email || 'Inconnu';
-    const reporterName = [settings.leaveFirstName, settings.leaveLastName].filter(Boolean).join(' ').trim();
+    const reporterName = [id.firstName, id.lastName].filter(Boolean).join(' ').trim();
     const reporterUid = userProfile?.uid || currentUser?.uid || '—';
 
     const mailSubject = `[MON ESPACE PRO — ${type}] ${subject}`;
@@ -5665,8 +5914,33 @@ if ($('bugReportForm')) {
       desc
     ].join('\n');
 
-    location.href = `mailto:${BUG_REPORT_EMAIL}?subject=${encodeURIComponent(mailSubject)}&body=${encodeURIComponent(mailBody)}`;
-    e.target.reset();
+    if (submitBtn) submitBtn.disabled = true;
+    setBugStatus('Envoi en cours...');
+
+    try {
+      await emailjs.send(
+        EMAILJS_CONFIG.serviceId,
+        EMAILJS_CONFIG.templateId,
+        {
+          to_email: BUG_REPORT_EMAIL,
+          reply_to: reporterEmail,
+          subject: mailSubject,
+          type,
+          reporter_name: reporterName || reporterEmail,
+          reporter_email: reporterEmail,
+          reporter_uid: reporterUid,
+          message: mailBody
+        },
+        { publicKey: EMAILJS_CONFIG.publicKey }
+      );
+      e.target.reset();
+      setBugStatus('✓ Signalement envoyé ! Merci pour ton retour.');
+    } catch (err) {
+      console.error('Erreur EmailJS :', err);
+      setBugStatus("Impossible d'envoyer le signalement pour le moment. Réessaie plus tard.", true);
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
   });
 }
 
@@ -5683,7 +5957,10 @@ async function initApp() {
 
     settings = await loadSettings();
     if (seq !== initAppSeq) return;
-    fillLeaveIdentityIfEmpty();
+    uploadedSigDataUrl = typeof settings.savedSignatureDataUrl === 'string' ? settings.savedSignatureDataUrl : '';
+    sigSource = uploadedSigDataUrl ? 'upload' : 'draw';
+    renderUploadedSignatureUI();
+    fillLeaveIdentityIfEmpty(true);
     items = await getAllItems();
     if (seq !== initAppSeq) return;
 
