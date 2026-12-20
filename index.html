@@ -605,7 +605,7 @@
                 <div class="result" style="margin:0;"><small>Majoration nuit (M)</small><div class="metric" id="salaryNight">0 €</div></div>
                 <div class="result" style="margin:0;"><small>Trajets · potentiel (M-1)</small><div class="metric" id="salaryRoute">0 €</div></div>
                 <div class="result" style="margin:0;">
-                  <small>Frais versés (acquis M-1)</small>
+                  <small>Indemnités versées (acquis M-1)</small>
                   <div class="metric peach" id="salaryNext">0 €</div>
                   <small id="salaryNextDetail" class="muted" style="display:block;margin-top:2px;">0 GD · 0 R</small>
                 </div>
@@ -1060,7 +1060,10 @@
               <div class="field"><label>Objet</label><input id="mailSubject31"></div>
               <div class="field mt-12"><label>Message modifiable</label><textarea id="mailBody31" rows="12"></textarea></div>
               <p class="muted mt-8" style="font-size:13px;">Ajoute les pièces jointes dans ta messagerie avant envoi.</p>
-              <button type="button" class="primary mt-8" onclick="send31()">Ouvrir ma messagerie</button>
+              <div class="actions mt-8">
+                <button type="button" class="primary" onclick="send31()">Ouvrir ma messagerie</button>
+                <button type="button" id="copyMail31Btn" onclick="copyReportMail31()">Copier le message</button>
+              </div>
             </div>
 
             <div class="mt-16">

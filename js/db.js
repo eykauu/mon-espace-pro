@@ -281,6 +281,7 @@ async function saveAnnualCumulIfNewer(currentSettings, { base, date, source = 'p
    OUTILS PDF / BASE64 (FIRESTORE CHUNKS)
    ========================================= */
 const PDF_CHUNK_SIZE = 500000; // Multiple de 4 pour décodage indépendant par bloc
+const inFlightSharedFiles = new Map();
 
 function fileToBase64(file) {
   return new Promise((resolve, reject) => {
@@ -338,6 +339,32 @@ async function deleteDocWithChunks(docRef) {
   }
 }
 
+async function getSharedFileCached(collectionRef, cacheKey, docId, fileName) {
+  const cached = await getLocalPdf(cacheKey).catch(() => null);
+  if (cached) return cached;
+  if (inFlightSharedFiles.has(cacheKey)) return inFlightSharedFiles.get(cacheKey);
+
+  const req = (async () => {
+    const snap = await collectionRef
+      .doc(String(docId))
+      .collection('chunks')
+      .orderBy('index', 'asc')
+      .get();
+
+    if (snap.empty) return null;
+
+    const chunks = snap.docs.map((d) => d.data().data || '');
+    const pdfFile = base64ChunksToPdfFile(chunks, fileName);
+    await saveLocalPdf(cacheKey, pdfFile).catch(() => {});
+    return pdfFile;
+  })().finally(() => {
+    inFlightSharedFiles.delete(cacheKey);
+  });
+
+  inFlightSharedFiles.set(cacheKey, req);
+  return req;
+}
+
 /* =========================================
    ESPACE COMMUN : PLANNINGS (FIRESTORE CHUNKS)
    ========================================= */
@@ -384,22 +411,7 @@ async function publishSharedPlanning({ weekStart, weekLabel, fileName, pages, fi
 }
 
 async function getSharedPlanningFile(planId, fileName = 'planning.pdf') {
-  const cacheKey = `shared_${planId}`;
-  const cached = await getLocalPdf(cacheKey).catch(() => null);
-  if (cached) return cached;
-
-  const snap = await sharedPlanningsRef()
-    .doc(String(planId))
-    .collection('chunks')
-    .orderBy('index', 'asc')
-    .get();
-
-  if (snap.empty) return null;
-
-  const chunks = snap.docs.map((d) => d.data().data || '');
-  const pdfFile = base64ChunksToPdfFile(chunks, fileName);
-  await saveLocalPdf(cacheKey, pdfFile).catch(() => {});
-  return pdfFile;
+  return getSharedFileCached(sharedPlanningsRef(), `shared_${planId}`, planId, fileName);
 }
 
 async function deleteSharedPlanning(plan) {
@@ -463,22 +475,7 @@ async function publishSharedDoc({ type, ref, title, keys, text, pages, file }) {
 }
 
 async function getSharedDocFile(docId, fileName = 'document.pdf') {
-  const cacheKey = `shared_doc_${docId}`;
-  const cached = await getLocalPdf(cacheKey).catch(() => null);
-  if (cached) return cached;
-
-  const snap = await sharedDocsRef()
-    .doc(String(docId))
-    .collection('chunks')
-    .orderBy('index', 'asc')
-    .get();
-
-  if (snap.empty) return null;
-
-  const chunks = snap.docs.map((d) => d.data().data || '');
-  const pdfFile = base64ChunksToPdfFile(chunks, fileName);
-  await saveLocalPdf(cacheKey, pdfFile).catch(() => {});
-  return pdfFile;
+  return getSharedFileCached(sharedDocsRef(), `shared_doc_${docId}`, docId, fileName);
 }
 
 async function deleteSharedDoc(doc) {

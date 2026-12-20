@@ -321,10 +321,6 @@ h3 {
   flex-wrap: wrap;
   margin-bottom: 16px;
 }
-#payViewer,
-#dailyEditor29 .card {
-  border-color: var(--border) !important;
-}
 
 .result {
   padding: 16px 18px;
@@ -934,12 +930,6 @@ details.drawer-box[open] > summary.drawer-summary > span:first-child::before {
   padding: 12px 14px;
   background: var(--sub-surface-nested);
 }
-.folder-box.year,
-.folder-box.future {
-  margin: 10px 0;
-  border-color: var(--border);
-  background: var(--sub-surface);
-}
 .folder-btn {
   width: 100%;
   min-height: 0;
@@ -1019,10 +1009,6 @@ details.drawer-box[open] > summary.drawer-summary > span:first-child::before {
   padding: 16px 18px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border);
-  background: var(--sub-surface);
-}
-.sig-box.active-sig {
-  border-color: var(--border);
   background: var(--sub-surface);
 }
 .sig-box-head {
@@ -1358,6 +1344,7 @@ footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: c
   input, select, textarea { font-size: 16px; }
   .inline-form { flex-direction: column; }
 }
+
 /* --- ÉDITEUR RICHE RAPPORTS (STYLE WORD) --- */
 .rte-toolbar {
   display: flex;
@@ -1434,6 +1421,7 @@ footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: c
 .rte-editor h3 { margin: 14px 0 4px; font-size: 15px; color: #1e293b; }
 .rte-editor p { margin: 4px 0; }
 .rte-editor ul, .rte-editor ol { margin: 6px 0 10px 22px; }
+
 /* --- BARRE DE SÉLECTION RAPPORTS --- */
 .report-toolbar {
   display: flex;

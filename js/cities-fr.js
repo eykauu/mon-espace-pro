@@ -149,6 +149,7 @@ const FRENCH_CITIES_MAP = new Map();
 let citiesDbPromise = null;
 let citiesLoadPromise = null;
 let allCommunesLoaded = false;
+let citiesFetchFailedThisSession = false;
 
 function citiesNormalizeText(text) {
   if (typeof normalizeText === 'function') return normalizeText(text);
@@ -272,6 +273,7 @@ async function ensureFrenchCitiesLoaded() {
       }
       return true;
     }
+    if (citiesFetchFailedThisSession) return false;
     return await fetchAndCacheAllFrenchCommunes();
   })();
 
@@ -283,9 +285,17 @@ async function ensureFrenchCitiesLoaded() {
 }
 
 async function fetchAndCacheAllFrenchCommunes() {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 4000) : null;
   try {
-    const res = await fetch('https://geo.api.gouv.fr/communes?fields=nom&format=json');
-    if (!res.ok) return false;
+    const res = await fetch(
+      'https://geo.api.gouv.fr/communes?fields=nom&format=json',
+      controller ? { signal: controller.signal } : undefined
+    );
+    if (!res.ok) {
+      citiesFetchFailedThisSession = true;
+      return false;
+    }
     const data = await res.json();
     if (!Array.isArray(data) || !data.length) return false;
 
@@ -297,11 +307,15 @@ async function fetchAndCacheAllFrenchCommunes() {
       }
     }
     allCommunesLoaded = true;
+    citiesFetchFailedThisSession = false;
     await writeCachedCommunes(names);
     return true;
   } catch (err) {
+    citiesFetchFailedThisSession = true;
     console.warn('Synchronisation des communes françaises différée (mode hors-ligne) :', err);
     return false;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
