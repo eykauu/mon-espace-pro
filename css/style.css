@@ -1673,9 +1673,18 @@ footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: c
   }
   #dayHours .field { min-width: 0; }
   #dayHours input[type="time"] {
+    width: 100%;
+    max-width: 100%;
     min-width: 0;
-    padding-left: 10px;
-    padding-right: 8px;
+    min-height: 42px;
+    padding: 9px 8px;
+    font-size: 15px;
+    -webkit-appearance: none;
+    appearance: none;
+  }
+  #dayHours input[type="time"]::-webkit-date-and-time-value {
+    margin: 0;
+    text-align: left;
   }
 
   .pick28 { grid-template-columns: 1fr 1fr; gap: 8px; }
