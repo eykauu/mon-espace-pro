@@ -71,6 +71,7 @@ const EMAILJS_CONFIG = {
 
 const $ = (id) => document.getElementById(id);
 const on = (id, ev, fn) => { const el = $(id); if (el) el.addEventListener(ev, fn); };
+const setVal = (id, val) => { const el = $(id); if (el) el.value = val; };
 const isAdmin = () => userProfile?.role === 'admin';
 const isValidSigDataUrl = (url) => typeof url === 'string' && /^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(url);
 
@@ -675,6 +676,7 @@ on('registerForm', 'submit', async (e) => {
   }
 
   $('registerBtn').disabled = true;
+  let createdUser = null;
   try {
     const check = await checkInviteCode(rawCode);
     if (!check.valid) {
@@ -684,9 +686,11 @@ on('registerForm', 'submit', async (e) => {
 
     isRegistering = true;
     const cred = await auth.createUserWithEmailAndPassword(email, pass);
+    createdUser = cred.user;
     currentUser = cred.user;
     await createUserProfileWithInvite(cred.user.uid, email, check.code);
     await consumeInviteCode(check.code, cred.user.uid, email);
+    createdUser = null;
 
     if (window.location.search.includes('invite=')) {
       window.history.replaceState({}, document.title, window.location.pathname);
@@ -698,6 +702,10 @@ on('registerForm', 'submit', async (e) => {
     $('appShell').classList.remove('hidden');
     await initApp();
   } catch (err) {
+    if (createdUser) {
+      await createdUser.delete().catch(() => auth.signOut().catch(() => {}));
+      currentUser = null;
+    }
     isRegistering = false;
     console.error(err);
     const code = err?.code || '';
@@ -993,6 +1001,7 @@ function renderPage(pageId) {
       renderAdminDocs();
       break;
     case 'reports':
+      populateReportWeekSelect($('reportStart')?.value || isoDate());
       listDaily29();
       renderSites();
       break;
@@ -1015,6 +1024,10 @@ window.goToPage = (pageId) => {
   document.querySelectorAll('#nav button').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.page === pageId);
   });
+  const activeNavBtn = document.querySelector(`#nav button[data-page="${pageId}"]`);
+  if (activeNavBtn && window.innerWidth <= 768) {
+    activeNavBtn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+  }
   window.scrollTo({ top: 0, behavior: 'smooth' });
   renderPage(pageId);
 };
@@ -1287,9 +1300,9 @@ function renderAnnual() {
     ? `Cumul de référence au ${a.date.split('-').reverse().join('/')}${sourceNote} + pointages ultérieurs.`
     : 'Suivi partiel : importe un bulletin PDF ou renseigne ton cumul officiel dans les réglages ci-dessous.';
 
-  $('annualTarget').value = goal;
-  $('annualBase').value = a.base ?? '';
-  $('annualDate').value = a.date ?? '';
+  setVal('annualTarget', goal);
+  setVal('annualBase', a.base ?? '');
+  setVal('annualDate', a.date ?? '');
 
   const weeks = {};
   items.filter((x) => x.kind === 'time' && x.date && !isDeductibleAbsence(x)).forEach((x) => {
@@ -1904,10 +1917,10 @@ window.openPlanPdf = async (id, options = {}) => {
       $('planViewerContent').innerHTML = '<div class="empty">Fichier PDF introuvable sur le serveur.</div>';
       return;
     }
-    if (currentPlanPdfUrl) URL.revokeObjectURL(currentPlanPdfUrl);
-    currentPlanPdfUrl = URL.createObjectURL(file);
 
     if (!window.pdfjsLib) {
+      if (currentPlanPdfUrl) URL.revokeObjectURL(currentPlanPdfUrl);
+      currentPlanPdfUrl = URL.createObjectURL(file);
       $('planViewerTitle').textContent = `${label} — ${plan.fileName || ''}`;
       $('planViewerContent').innerHTML = `<iframe class="preview-pdf" src="${currentPlanPdfUrl}#toolbar=0&navpanes=0&view=FitH"></iframe>`;
       return;
@@ -2191,6 +2204,7 @@ function renderCalendar() {
   }
 
   $('calGrid').innerHTML = cells.join('');
+  $('calGrid').classList.toggle('cal-week-grid', calWeekMode);
   syncSelectedCalUI();
 
   if ($('calMonthSummary')) {
@@ -2340,7 +2354,6 @@ window.agendaToPointage = (id) => {
   }
   syncPointage();
 };
-
 /* =========================================
    N° CHANTIER (3 CHIFFRES) — PRÉ-REMPLISSAGE & SYNCHRO PLANNING
    ========================================= */
@@ -2670,7 +2683,7 @@ function live22() {
     el.innerHTML = `
       <div class="grid-2" style="margin:8px 0;">
         <div><small>Gain net estimé</small><div class="metric peach">${money(0)}</div></div>
-        <div><small>Primes & frais</small><div class="metric">${money(0)}</div></div>
+        <div><small>Primes & indemnités</small><div class="metric">${money(0)}</div></div>
       </div>
       <p class="muted" style="margin:6px 0 0;font-size:13.5px;">
         ${esc(shortMonth(curMonth))} : <b style="color:var(--txt);">${money(curBaseNet)}</b> ·
@@ -2697,7 +2710,7 @@ function live22() {
       el.innerHTML = `
         <div class="grid-2" style="margin:8px 0;">
           <div><small>Retenue nette estimée</small><div class="metric" style="color:var(--danger-txt);">− ${money(dedNet)}</div></div>
-          <div><small>Frais déplacement (M+1)</small><div class="metric peach">${fees > 0 ? '+ ' : ''}${money(fees)}</div></div>
+          <div><small>Indemnités déplacement (M+1)</small><div class="metric peach">${fees > 0 ? '+ ' : ''}${money(fees)}</div></div>
         </div>
         <p class="muted" style="margin:6px 0 0;font-size:13.5px;">
           ${esc(shortMonth(curMonth))} : <b style="color:var(--danger-txt);">${money(afterCur)}</b> (− ${money(dedNet)}) ·
@@ -2739,7 +2752,7 @@ function live22() {
   el.innerHTML = `
     <div class="grid-2" style="margin:8px 0;">
       <div><small>Gain net estimé</small><div class="metric peach">${money(x.hours * rate * 0.75 + extra)}</div></div>
-      <div><small>Primes & frais</small><div class="metric">${extra > 0 ? '+ ' : ''}${money(extra)}</div></div>
+      <div><small>Primes & indemnités</small><div class="metric">${extra > 0 ? '+ ' : ''}${money(extra)}</div></div>
     </div>
     <p class="muted" style="margin:6px 0 0;font-size:13.5px;">
       ${esc(shortMonth(curMonth))} : <b style="color:var(--txt);">${money(curAfter)}</b>${curDelta} ·
@@ -2775,6 +2788,12 @@ window.fillFridayShift = () => {
 };
 
 window.fillClassicWeek = async () => {
+  if (isSavingTime) return;
+  if (editingTimeId) {
+    if (!confirm('Annuler la modification du pointage en cours pour enregistrer une semaine classique ?')) return;
+    editingTimeId = null;
+    setTimeEditMode(false);
+  }
   const btn = $('fillClassicWeekBtn');
   const refDate = /^\d{4}-\d{2}-\d{2}$/.test($('tDate')?.value || '') ? $('tDate').value : isoDate();
   const weekStart = mondayOf(refDate);
@@ -2794,7 +2813,7 @@ window.fillClassicWeek = async () => {
   await autofillSiteCodeFromPlanningIfNeeded(false);
   syncPointage();
 
-  const conflicts = days.filter((d) => Boolean(findTimeByDate(d, editingTimeId)));
+  const conflicts = days.filter((d) => Boolean(findTimeByDate(d)));
 
   if (conflicts.length === 5) {
     alert(`Tous les jours de la semaine du ${formatDateSlash(weekStart)} ont déjà un pointage.`);
@@ -2807,6 +2826,7 @@ window.fillClassicWeek = async () => {
 
   if (!confirm(msg)) return;
 
+  isSavingTime = true;
   if (btn) btn.disabled = true;
   try {
     const manualCode3 = $('tSiteCode')?.dataset.manualEdited === '1'
@@ -2816,7 +2836,7 @@ window.fillClassicWeek = async () => {
     const entries = [];
     for (let i = 0; i < days.length; i++) {
       const date = days[i];
-      if (findTimeByDate(date, editingTimeId)) continue;
+      if (findTimeByDate(date)) continue;
 
       const isMonday = i === 0;
       const isFriday = i === 4;
@@ -2868,6 +2888,7 @@ window.fillClassicWeek = async () => {
     console.error(err);
     alert(`Erreur lors de l'enregistrement de la semaine classique : ${err.message || err}`);
   } finally {
+    isSavingTime = false;
     if (btn) btn.disabled = false;
   }
 };
@@ -3280,6 +3301,7 @@ function renderTimes() {
     '<div class="empty">Aucun pointage enregistré.</div>'
   );
 }
+
 /* =========================================
    SALAIRE (4 ONGLETS, DÉTAIL HEURES & IMPORT PDF AUTOMATIQUE)
    ========================================= */
@@ -3301,7 +3323,6 @@ function ensurePayViewer() {
     viewer.id = 'payViewer';
     viewer.className = 'card hidden';
     viewer.style.marginTop = '16px';
-    viewer.style.borderColor = 'rgba(240,190,149,0.35)';
     viewer.innerHTML = `
       <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:12px;">
         <h3 id="payViewerTitle" style="margin:0;">Bulletin de paie</h3>
@@ -3525,7 +3546,7 @@ on('payImport', 'submit', async (e) => {
         if (confirm(`Le bulletin indique un taux horaire brut de ${newStr} € (actuellement ${currentStr} € dans tes paramètres).\n\nSouhaites-tu actualiser ton taux horaire de référence ?`)) {
           settings = { ...settings, rate: parsed.rate };
           await saveSettingsToStorage(settings);
-          $('rate').value = settings.rate;
+          setVal('rate', settings.rate);
           notes.push(`Taux horaire actualisé à ${newStr} €`);
         }
       }
@@ -3540,7 +3561,7 @@ on('payImport', 'submit', async (e) => {
 
     items = await getAllItems();
     e.target.reset();
-    $('payMonth').value = isoDate().slice(0, 7);
+    setVal('payMonth', isoDate().slice(0, 7));
     renderAll();
 
     const summary = notes.length ? `✓ Bulletin importé — ${notes.join(' · ')}.` : '✓ Bulletin importé.';
@@ -4593,7 +4614,6 @@ function renderCibtp() {
 ['cpSim', 'cpRate', 'cpRatio', 'cpPas'].forEach((id) => {
   on(id, 'input', renderCibtp);
 });
-
 /* =========================================
    DÉPLACEMENT (GÎTES, STATUTS, CHANTIERS DU PLANNING & BILAN GD)
    ========================================= */
@@ -5055,11 +5075,13 @@ window.onDepMonthSalaryChange = (ym, rawVal) => {
 
   if (trimmed === '') {
     if (existing) {
-      const delId = existing.id;
       items = items.filter((x) => x !== existing);
-      if (!String(delId).startsWith('__pending_dep_')) {
-        queueTravelSave(`month:${ym}`, () => deleteItem(delId)).catch(console.error);
-      }
+      queueTravelSave(`month:${ym}`, async () => {
+        const realId = existing.id;
+        if (realId && !String(realId).startsWith('__pending_dep_')) {
+          await deleteItem(realId);
+        }
+      }).catch(console.error);
     }
     const resolved = resolveMonthSalary(ym);
     if (pdfTag) pdfTag.classList.toggle('hidden', resolved.source !== 'pdf');
@@ -5070,21 +5092,20 @@ window.onDepMonthSalaryChange = (ym, rawVal) => {
 
   const salary = Math.max(0, parseDecimal(trimmed, 0));
   const payload = { kind: 'dep_month', month: ym, salary };
+  const target = existing || { id: `__pending_dep_m_${ym}`, ...payload };
   if (existing) {
     Object.assign(existing, payload);
   } else {
-    items.push({ id: `__pending_dep_m_${ym}`, ...payload });
+    items.push(target);
   }
   if (pdfTag) pdfTag.classList.add('hidden');
   updateTravelSummaries(travelYear);
 
   queueTravelSave(`month:${ym}`, async () => {
-    const cur = getDepMonthItem(ym);
-    if (cur && !String(cur.id).startsWith('__pending_dep_m_')) {
-      await updateItem(cur.id, payload);
+    if (!String(target.id).startsWith('__pending_dep_m_')) {
+      await updateItem(target.id, payload);
     } else {
-      const realId = await saveItem(payload);
-      if (cur) cur.id = realId;
+      target.id = await saveItem(payload);
     }
   }).catch((err) => {
     console.error(err);
@@ -5100,6 +5121,7 @@ on('depMonthsGrid', 'wheel', (e) => {
     e.target.blur();
   }
 });
+
 /* =========================================
    BIBLE TECHNIQUE COMMUNE (ADMINS PUBLIENT, TOUS CONSULTENT)
    ========================================= */
@@ -6216,18 +6238,6 @@ function getIsoWeekKey(dateStr) {
   return `${isoYear}-W${String(weekNo).padStart(2, '0')}`;
 }
 
-function mondayFromIsoWeekKey(weekKey) {
-  const m = String(weekKey || '').match(/^(\d{4})-W(\d{2})$/);
-  if (!m) return '';
-  const year = Number(m[1]);
-  const week = Number(m[2]);
-  const jan4 = new Date(Date.UTC(year, 0, 4));
-  const jan4Day = jan4.getUTCDay() || 7;
-  const mon1 = new Date(jan4);
-  mon1.setUTCDate(jan4.getUTCDate() - (jan4Day - 1) + (week - 1) * 7);
-  return isoDate(mon1);
-}
-
 function collectKnownReportWeekStarts() {
   const set = new Set([mondayOf(isoDate())]);
   items.forEach((x) => {
@@ -6266,6 +6276,10 @@ function applyReportWeek(weekStartIso, syncSelect = true) {
   isReportAccessOpen = false;
   if ($('reportAccessCard')) $('reportAccessCard').classList.add('hidden');
   if ($('toggleReportAccessBtn')) $('toggleReportAccessBtn').textContent = 'Afficher les accès voies';
+  if ($('dailyEditor29')) $('dailyEditor29').replaceChildren();
+  if ($('reportEditorWrap')) $('reportEditorWrap').classList.add('hidden');
+  if ($('mailPanel31')) $('mailPanel31').classList.add('hidden');
+  reportEditedManually31 = false;
   listDaily29();
 }
 
@@ -6301,19 +6315,6 @@ on('reportWeekSelect', 'change', (e) => applyReportWeek(e.target.value, false));
 on('reportWeekPrev', 'click', () => applyReportWeek(plusDays($('reportStart')?.value || isoDate(), -7)));
 on('reportWeekNext', 'click', () => applyReportWeek(plusDays($('reportStart')?.value || isoDate(), 7)));
 on('reportWeekNow', 'click', () => applyReportWeek(isoDate()));
-
-['reportStart', 'reportEnd'].forEach((id) => on(id, 'change', () => {
-  const s = $('reportStart')?.value;
-  const e = $('reportEnd')?.value;
-  if ($('reportWeekDates') && s && e) {
-    $('reportWeekDates').textContent = `${formatDateSlash(s)} → ${formatDateSlash(e)}`;
-  }
-  if (s) populateReportWeekSelect(s);
-  isReportAccessOpen = false;
-  if ($('reportAccessCard')) $('reportAccessCard').classList.add('hidden');
-  if ($('toggleReportAccessBtn')) $('toggleReportAccessBtn').textContent = 'Afficher les accès voies';
-  listDaily29();
-}));
 
 function collect30() {
   return [...$('dailyEditor29').querySelectorAll('.inst30')].map((el) => ({
@@ -6382,7 +6383,7 @@ window.openDaily29 = (id) => {
   draft30 = installations30(x).map((r) => ({ ...r }));
   if (!draft30.length) draft30 = [{ scope: 'Guérite', ref: '', tasks: [], pct: null, note: '' }];
   $('dailyEditor29').innerHTML = `
-    <div class="card" style="border-color:rgba(240,190,149,0.35);">
+    <div class="card">
       <h3 style="text-transform:capitalize;">${esc(dateFR(x.date))} · ${esc(formatSiteDisplay(x, true))}</h3>
       <div id="instList30"></div>
       <button type="button" onclick="add30()">＋ Ajouter une installation</button>
@@ -6560,6 +6561,17 @@ window.mail31 = () => {
 };
 window.send31 = () => {
   location.href = `mailto:?subject=${encodeURIComponent($('mailSubject31').value)}&body=${encodeURIComponent($('mailBody31').value)}`;
+};
+window.copyReportMail31 = async () => {
+  const text = $('mailBody31')?.value || '';
+  if (!text.trim()) return;
+  await copyText(text);
+  const btn = $('copyMail31Btn');
+  if (btn) {
+    const old = btn.textContent;
+    btn.textContent = '✓ Message copié';
+    setTimeout(() => { btn.textContent = old; }, 1800);
+  }
 };
 
 on('siteForm', 'submit', async (e) => {
@@ -6786,10 +6798,10 @@ on('importFile', 'change', async (e) => {
         savedSignatureDataUrl: settings.savedSignatureDataUrl || ''
       };
       await saveSettingsToStorage(settings);
-      $('rate').value = settings.rate;
-      $('nightRate').value = settings.nightRate;
-      $('gdRate').value = settings.gdRate;
-      $('mealRate').value = settings.mealRate;
+      setVal('rate', settings.rate);
+      setVal('nightRate', settings.nightRate);
+      setVal('gdRate', settings.gdRate);
+      setVal('mealRate', settings.mealRate);
     }
     items = await getAllItems();
     await deduplicateIdenticalTimeEntries().catch((err) => console.warn('Nettoyage doublons impossible :', err));
@@ -6940,24 +6952,24 @@ async function initApp() {
     }
     if (seq !== initAppSeq) return;
 
-    $('rate').value = settings.rate;
-    $('nightRate').value = settings.nightRate;
-    $('gdRate').value = settings.gdRate;
-    $('mealRate').value = settings.mealRate;
+    setVal('rate', settings.rate);
+    setVal('nightRate', settings.nightRate);
+    setVal('gdRate', settings.gdRate);
+    setVal('mealRate', settings.mealRate);
     updateSettingsPreview();
 
     const today = isoDate();
     const ym = today.slice(0, 7);
     selectedCalDate = today;
-    $('agDate').value = today;
-    $('planWeek').value = plusDays(mondayOf(today), 7);
+    setVal('agDate', today);
+    setVal('planWeek', plusDays(mondayOf(today), 7));
     updatePlanWeekNum();
-    $('tDate').value = today;
-    $('sDate').value = today;
+    setVal('tDate', today);
+    setVal('sDate', today);
     applyReportWeek(today);
-    $('salaryMonth').value = ym;
-    $('cmpMonth').value = ym;
-    $('payMonth').value = ym;
+    setVal('salaryMonth', ym);
+    setVal('cmpMonth', ym);
+    setVal('payMonth', ym);
 
     setTimeEditMode(false);
     routeDefaults19();

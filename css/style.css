@@ -1460,3 +1460,381 @@ footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: c
     max-width: none;
   }
 }
+
+/* =========================================
+   OPTIMISATION SMARTPHONE (<= 768px — BUREAU INCHANGÉ)
+   ========================================= */
+@media (max-width: 768px) {
+  html, body {
+    overflow-x: clip;
+    -webkit-tap-highlight-color: transparent;
+  }
+  body {
+    background-attachment: scroll;
+    font-size: 14.5px;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  button:hover, .btn:hover { transform: none; }
+  button:active, .btn:active { transform: scale(0.98); }
+
+  /* --- Écran de connexion --- */
+  .auth-screen {
+    overflow-y: auto;
+    align-items: start;
+    padding: max(20px, env(safe-area-inset-top)) 14px max(24px, env(safe-area-inset-bottom));
+  }
+  .auth-card {
+    margin: auto 0;
+    padding: 22px 18px;
+    border-radius: 20px;
+  }
+
+  /* --- Topbar compacte sur 1 ligne --- */
+  .topbar {
+    position: static;
+    height: auto;
+    min-height: 58px;
+    padding: max(10px, env(safe-area-inset-top)) 14px 10px;
+    gap: 8px;
+  }
+  .brand { gap: 9px; min-width: 0; }
+  .logo { width: 34px; height: 34px; border-radius: 10px; flex-shrink: 0; }
+  .logo svg { width: 18px; height: 18px; }
+  .brand-title { font-size: 15px; white-space: nowrap; }
+  .brand-sub { display: none; }
+  .topbar .actions { gap: 6px; flex-wrap: nowrap; flex-shrink: 0; }
+  #accountBtn, #logoutBtn {
+    min-height: 36px;
+    padding: 7px 11px;
+    font-size: 12.5px;
+    gap: 5px;
+    white-space: nowrap;
+  }
+  #accountBtn .ui-icon { width: 16px; height: 16px; }
+
+  /* --- Barre de navigation sticky façon app mobile --- */
+  .layout {
+    padding: 0 0 28px;
+    gap: 0;
+  }
+  main { padding: 14px 12px 0; }
+  .sidebar {
+    position: sticky;
+    top: 0;
+    z-index: 35;
+    border-radius: 0;
+    border-left: 0;
+    border-right: 0;
+    border-top: 0;
+    background: rgba(10, 13, 19, 0.90);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    padding: 8px 12px;
+    gap: 6px;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .sidebar::-webkit-scrollbar { display: none; }
+  .sidebar button {
+    flex: 0 0 auto;
+    width: auto;
+    min-height: 38px;
+    padding: 8px 13px;
+    gap: 7px;
+    font-size: 13px;
+    white-space: nowrap;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--border);
+  }
+  .sidebar button.active { border-color: transparent; }
+  .sidebar button .ui-icon { width: 16px; height: 16px; }
+
+  /* --- Cartes, titres & formulaires --- */
+  .section-title { margin: 4px 0 14px; gap: 8px; }
+  .section-title h2 { font-size: 22px; }
+  .card { padding: 16px 14px; border-radius: 18px; margin-bottom: 14px; }
+  .result { padding: 13px 14px; border-radius: 14px; }
+  .panel-head { gap: 8px; margin-bottom: 12px; }
+  .row { gap: 10px; }
+  .field { min-width: 125px; max-width: none !important; }
+  .actions { gap: 8px; }
+  input, select, textarea { font-size: 16px; min-height: 44px; }
+  footer { padding: 16px 14px calc(24px + env(safe-area-inset-bottom)); font-size: 11.5px; }
+
+  /* --- Barres d'onglets --- */
+  .pay-tabs {
+    padding: 4px;
+    gap: 4px;
+    border-radius: 16px;
+    margin-bottom: 14px;
+  }
+  .pay-tabs button {
+    min-height: 40px;
+    padding: 8px;
+    font-size: 12.5px;
+    border-radius: 12px;
+    line-height: 1.25;
+  }
+  .pay-tabs.cols-2 { max-width: none; border-radius: var(--radius-pill); }
+  .pay-tabs.cols-2 button { border-radius: var(--radius-pill); }
+
+  /* --- Accueil --- */
+  .newhero { padding: 20px 16px; border-radius: 18px; margin-bottom: 14px; }
+  .newhero h1 { font-size: 26px; margin: 4px 0 6px; }
+  .newhero p { font-size: 13.5px; }
+  .hero-actions { display: grid; grid-template-columns: 1fr; gap: 8px; margin-top: 14px; }
+  .hero-actions button { width: 100%; }
+
+  .overview-head { margin: 14px 0 12px; gap: 10px; }
+  .week-nav { width: 100%; justify-content: space-between; }
+  #activityToday { flex: 1; min-width: 0; padding: 6px 10px; font-size: 13.5px; }
+
+  .grid-3 { gap: 10px; margin-bottom: 14px; }
+  .stat-tile { padding: 14px 15px; border-radius: 16px; gap: 12px; align-items: center; }
+  .bigicon { width: 40px; height: 40px; border-radius: 12px; }
+  .stat-tile .stat-value { font-size: 22px; margin: 3px 0; }
+
+  /* Aperçu planning PDF */
+  #planViewer .panel-head { flex-direction: column; align-items: stretch; }
+  #planViewer .panel-head .actions {
+    display: grid;
+    grid-template-columns: 44px 1fr 44px auto;
+    gap: 6px;
+    width: 100%;
+  }
+  #planViewer .panel-head .actions button { min-height: 36px; padding: 6px 10px; font-size: 13px; }
+  .plan-canvas-wrap {
+    max-height: 62vh;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-x pan-y pinch-zoom;
+  }
+
+  /* Salaires mensuels & compteur annuel */
+  .salary24grid { gap: 12px; }
+  .salary24line { font-size: 13px; gap: 8px; align-items: baseline; }
+  .salary24line b { white-space: nowrap; flex-shrink: 0; }
+
+  .annual-box { gap: 16px; }
+  .annual-ring { width: 128px; height: 128px; }
+  .annual-center strong { font-size: 19px; }
+  .annual-box .panel-head .actions { width: 100%; flex-wrap: nowrap; }
+  #annualNow { flex: 1; font-size: 12.5px; padding: 8px 10px; }
+  .annual-meta { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 10px 0; }
+  .annual-meta div { padding: 10px 8px; text-align: center; border-radius: 12px; }
+  .annual-meta small { font-size: 11px; display: block; line-height: 1.2; }
+  .annual-meta strong { font-size: 15px; margin-top: 4px; }
+
+  /* --- Agenda / Calendrier --- */
+  .cal-toolbar { gap: 8px; margin-bottom: 10px; }
+  .cal-title { font-size: 17px; }
+  .cal-controls { width: 100%; justify-content: space-between; gap: 6px; }
+  .cal-segmented button, .cal-nav-pill button { padding: 6px 10px; font-size: 12.5px; min-height: 34px; }
+  .cal-weekdays { gap: 4px; font-size: 10.5px; margin-bottom: 5px; }
+  .cal-grid { gap: 4px; }
+  .cal-cell { min-height: 58px; padding: 5px 4px; border-radius: 10px; gap: 3px; }
+  .cal-num { font-size: 11.5px; align-items: center; }
+  .cal-wk { font-size: 8.5px; padding: 1px 4px; }
+  .cal-dot { width: 5px; height: 5px; margin-top: 0; }
+  .cal-badge { font-size: 9px; padding: 2px 3px; border-radius: 5px; line-height: 1.2; }
+
+  /* Agenda mode Semaine en liste verticale lisible */
+  #panel-plan-agenda:has(.cal-week-grid) .cal-weekdays { display: none; }
+  .cal-grid.cal-week-grid { grid-template-columns: 1fr; gap: 8px; }
+  .cal-grid.cal-week-grid .cal-cell {
+    min-height: 0;
+    padding: 11px 12px;
+    border-radius: 14px;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .cal-grid.cal-week-grid .cal-num { width: auto; margin-right: 6px; font-size: 14px; gap: 6px; }
+  .cal-grid.cal-week-grid .cal-badge { width: auto; font-size: 11.5px; padding: 4px 8px; }
+
+  .cal-selected-bar { padding: 12px 14px; gap: 10px; }
+  .cal-selected-bar .actions, #calPointBtn { width: 100%; }
+
+  /* --- Pointages --- */
+  .shift-picks { grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 14px; }
+  .shift-picks button {
+    padding: 12px;
+    font-size: 13.5px;
+    align-items: center;
+    text-align: center;
+  }
+  #dayHours .actions { display: grid; grid-template-columns: 1fr; gap: 8px; }
+  #dayHours .actions button { width: 100%; font-size: 13px; justify-content: flex-start; }
+
+  .pick28 { grid-template-columns: 1fr 1fr; gap: 8px; }
+  .select31 { padding: 10px 12px; min-height: 48px; gap: 8px; border-radius: 14px; }
+  .select31 strong { font-size: 15px; }
+
+  #live22 .grid-2 { grid-template-columns: 1fr 1fr; gap: 10px; }
+  #live22 .metric { font-size: 20px; margin: 4px 0; }
+
+  .time-total { flex-direction: column; align-items: stretch; gap: 10px; }
+  .time-total .actions { width: 100%; }
+  .time-total .actions button { flex: 1; width: 100%; }
+
+  .entry27 { padding: 13px 14px; }
+  .head27 { gap: 10px; }
+  .symbol27 { width: 36px; height: 36px; font-size: 17px; border-radius: 11px; }
+  .identity27 strong { font-size: 14.5px; }
+  .head27 .actions button { min-height: 36px; min-width: 36px; padding: 6px 10px; }
+  .details27 { grid-template-columns: 1fr 1fr; gap: 10px; padding: 10px 12px; margin: 10px 0; }
+  .details27 strong { font-size: 14.5px; }
+  .details27 .gain27 {
+    grid-column: 1 / -1;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+  }
+
+  /* --- Salaires & KPI en grille 2x2 --- */
+  .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .kpi-card { padding: 14px 13px; min-height: 98px; border-radius: 16px; }
+  .kpi-card .kpi-label { font-size: 12px; line-height: 1.25; }
+  .kpi-card .metric { font-size: 20px; margin: 5px 0; }
+  .kpi-card .kpi-sub { font-size: 11px; line-height: 1.3; }
+
+  .grid-5 { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
+  .grid-5 > :last-child { grid-column: 1 / -1; }
+  .grid-5 .metric, #hoursBreakdown .metric { font-size: 19px !important; margin: 4px 0; }
+
+  /* Tableau Analyse de paie transformé en cartes empilées */
+  #panel-compare .tablewrap { overflow-x: visible; }
+  #panel-compare table, #panel-compare tbody { display: block; min-width: 0; width: 100%; }
+  #panel-compare thead { display: none; }
+  #panel-compare tr {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    padding: 12px;
+    margin-bottom: 10px;
+    border-radius: 14px;
+    border: 1px solid var(--border);
+    background: var(--sub-surface);
+  }
+  #panel-compare td { display: block; padding: 0; border: 0; }
+  #panel-compare td:nth-child(1) { grid-column: 1 / -1; }
+  #panel-compare td:nth-child(1) .select31 { width: 100%; }
+  #panel-compare td:nth-child(2)::before,
+  #panel-compare td:nth-child(3)::before {
+    display: block;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted);
+    margin-bottom: 4px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  #panel-compare td:nth-child(2)::before { content: "Prévision"; }
+  #panel-compare td:nth-child(3)::before { content: "Bulletin"; }
+  #panel-compare td:nth-child(4) {
+    grid-column: 1 / -1;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+    font-weight: 700;
+    font-size: 14px;
+  }
+  #panel-compare td:nth-child(4)::before {
+    content: "Écart";
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  /* Congés CIBTP */
+  #panel-cibtp .panel-head .actions { width: 100%; flex-wrap: nowrap; }
+  #cpYearNow { flex: 1; font-size: 12.5px; padding: 8px 10px; }
+  #cpSummary .grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  #cpSummary .result { padding: 10px 8px; text-align: center; }
+  #cpSummary .metric { font-size: 20px; margin: 4px 0; }
+  #cpSummary small { font-size: 10.5px; line-height: 1.25; display: block; }
+  #cpEstimate .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  #cpEstimate .metric { font-size: 18px !important; margin: 4px 0; }
+
+  /* --- Déplacements --- */
+  #travel .week-nav { width: auto; }
+  .dep-bar-card { padding: 12px 14px; gap: 10px; }
+  .dep-legend { gap: 6px; }
+  .dep-pill { font-size: 11.5px; padding: 4px 9px; }
+  .dep-month-card { padding: 14px 12px; }
+  .dep-week-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 10px;
+  }
+  .dep-week-meta {
+    flex-direction: row;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .dep-week-site { text-align: right; font-size: 12px; }
+  .dep-week-controls { width: 100%; gap: 8px; }
+  .dep-status-select {
+    flex: 1;
+    width: auto;
+    min-height: 38px;
+    padding: 6px 10px;
+    font-size: 16px;
+  }
+  .dep-cost-wrap { width: 108px; flex-shrink: 0; }
+  .dep-cost-input { min-height: 38px; font-size: 16px; padding: 6px 24px 6px 10px; }
+  .dep-sal-input { width: 124px; min-height: 38px; font-size: 16px; }
+
+  /* --- Bible technique, modales & PDF --- */
+  .inline-form { flex-direction: row; gap: 8px; }
+  #clearDocSearchBtn { flex-shrink: 0; padding: 10px 14px; }
+  .preview-pdf, #planViewer .preview-pdf { height: 58vh; }
+  .modal-backdrop { padding: 8px; }
+  .modal-card { padding: 14px; border-radius: 16px; max-height: 94dvh; }
+  .modal-card .preview-pdf { height: 68dvh; }
+
+  /* --- Administratifs --- */
+  .sig-grid + .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .sig-grid + .actions button { width: 100%; font-size: 13px; padding: 10px 12px; }
+  .sig-grid + .actions button.primary { grid-column: 1 / -1; }
+
+  /* --- Rapports --- */
+  .report-week-bar .week-nav { width: 100%; }
+  #reportWeekNow { flex: 1; }
+  #toggleReportAccessBtn { width: 100%; }
+  .dailyLine29 { padding: 12px 13px; }
+  .rte-toolbar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding: 6px 8px;
+  }
+  .rte-toolbar::-webkit-scrollbar { display: none; }
+  .rte-toolbar > * { flex-shrink: 0; }
+  .rte-editor {
+    padding: 14px;
+    min-height: 260px;
+    max-height: 58vh;
+    font-size: 14px;
+  }
+
+  /* --- Paramètres, Compte & Dossiers --- */
+  #saveSettings, #bugSubmitBtn, #savePassBtn { width: 100%; }
+  .folder-box { padding: 12px; }
+}
+
+@media (max-width: 390px) {
+  .topbar { padding: max(8px, env(safe-area-inset-top)) 10px 8px; }
+  .brand-title { font-size: 14px; }
+  #accountBtn, #logoutBtn { font-size: 12px; padding: 6px 9px; }
+}
