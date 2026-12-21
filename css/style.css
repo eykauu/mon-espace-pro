@@ -1493,24 +1493,24 @@ footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: c
   .topbar {
     position: static;
     height: auto;
-    min-height: 58px;
-    padding: max(10px, env(safe-area-inset-top)) 14px 10px;
-    gap: 8px;
+    min-height: 54px;
+    padding: max(9px, env(safe-area-inset-top)) 12px 9px;
+    gap: 6px;
   }
-  .brand { gap: 9px; min-width: 0; }
-  .logo { width: 34px; height: 34px; border-radius: 10px; flex-shrink: 0; }
-  .logo svg { width: 18px; height: 18px; }
-  .brand-title { font-size: 15px; white-space: nowrap; }
+  .brand { gap: 7px; min-width: 0; }
+  .logo { width: 30px; height: 30px; border-radius: 9px; flex-shrink: 0; }
+  .logo svg { width: 16px; height: 16px; }
+  .brand-title { font-size: 13.5px; white-space: nowrap; }
   .brand-sub { display: none; }
-  .topbar .actions { gap: 6px; flex-wrap: nowrap; flex-shrink: 0; }
+  .topbar .actions { gap: 5px; flex-wrap: nowrap; flex-shrink: 0; }
   #accountBtn, #logoutBtn {
-    min-height: 36px;
-    padding: 7px 11px;
-    font-size: 12.5px;
-    gap: 5px;
+    min-height: 33px;
+    padding: 6px 9px;
+    font-size: 11.5px;
+    gap: 4px;
     white-space: nowrap;
   }
-  #accountBtn .ui-icon { width: 16px; height: 16px; }
+  #accountBtn .ui-icon { width: 14px; height: 14px; }
 
   /* --- Barre de navigation sticky façon app mobile --- */
   .layout {
@@ -1539,16 +1539,16 @@ footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: c
   .sidebar button {
     flex: 0 0 auto;
     width: auto;
-    min-height: 38px;
-    padding: 8px 13px;
-    gap: 7px;
-    font-size: 13px;
+    min-height: 35px;
+    padding: 7px 11px;
+    gap: 6px;
+    font-size: 12px;
     white-space: nowrap;
     background: rgba(255, 255, 255, 0.04);
     border: 1px solid var(--border);
   }
   .sidebar button.active { border-color: transparent; }
-  .sidebar button .ui-icon { width: 16px; height: 16px; }
+  .sidebar button .ui-icon { width: 15px; height: 15px; }
 
   /* --- Cartes, titres & formulaires --- */
   .section-title { margin: 4px 0 14px; gap: 8px; }
@@ -1666,6 +1666,17 @@ footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: c
   }
   #dayHours .actions { display: grid; grid-template-columns: 1fr; gap: 8px; }
   #dayHours .actions button { width: 100%; font-size: 13px; justify-content: flex-start; }
+  #dayHours .row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  #dayHours .field { min-width: 0; }
+  #dayHours input[type="time"] {
+    min-width: 0;
+    padding-left: 10px;
+    padding-right: 8px;
+  }
 
   .pick28 { grid-template-columns: 1fr 1fr; gap: 8px; }
   .select31 { padding: 10px 12px; min-height: 48px; gap: 8px; border-radius: 14px; }
@@ -1835,6 +1846,6 @@ footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: c
 
 @media (max-width: 390px) {
   .topbar { padding: max(8px, env(safe-area-inset-top)) 10px 8px; }
-  .brand-title { font-size: 14px; }
-  #accountBtn, #logoutBtn { font-size: 12px; padding: 6px 9px; }
+  .brand-title { font-size: 13px; }
+  #accountBtn, #logoutBtn { font-size: 11px; padding: 5px 8px; }
 }
