@@ -1017,10 +1017,19 @@ function renderPage(pageId) {
   }
 }
 
-window.goToPage = (pageId) => {
+function pageFromHash() {
+  const pageId = decodeURIComponent(window.location.hash.replace(/^#/, ''));
+  return pageId && document.querySelector(`.page#${CSS.escape(pageId)}`) ? pageId : null;
+}
+
+window.goToPage = (pageId, options = {}) => {
+  if (!document.querySelector(`.page#${CSS.escape(pageId)}`)) pageId = 'home';
   document.querySelectorAll('.page').forEach((sec) => sec.classList.add('hidden'));
   const target = $(pageId);
   if (target) target.classList.remove('hidden');
+  if (options.updateHash !== false && window.location.hash !== `#${pageId}`) {
+    window.history.pushState(null, '', `#${pageId}`);
+  }
   document.querySelectorAll('#nav button').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.page === pageId);
   });
@@ -1028,12 +1037,18 @@ window.goToPage = (pageId) => {
   if (activeNavBtn && window.innerWidth <= 768) {
     activeNavBtn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
   }
-  window.scrollTo({ top: 0, behavior: 'smooth' });
+  window.scrollTo({ top: 0, behavior: options.scroll === false ? 'auto' : 'smooth' });
   renderPage(pageId);
 };
 
 document.querySelectorAll('#nav button').forEach((b) => b.addEventListener('click', () => goToPage(b.dataset.page)));
 document.querySelectorAll('[data-go]').forEach((b) => b.addEventListener('click', () => goToPage(b.dataset.go)));
+
+window.addEventListener('hashchange', () => {
+  if (!currentUser || $('appShell')?.classList.contains('hidden')) return;
+  const pageId = pageFromHash();
+  if (pageId) goToPage(pageId, { updateHash: false });
+});
 
 function renderAll(skipCmp = false) {
   renderWeek();
@@ -6984,6 +6999,13 @@ async function initApp() {
       openPlanPdf(initialPlan.id, { scroll: false });
     } else {
       resetPlanViewer();
+    }
+
+    const initialPage = pageFromHash();
+    if (initialPage) {
+      goToPage(initialPage, { updateHash: false, scroll: false });
+    } else {
+      window.history.replaceState(null, '', '#home');
     }
   } catch (err) {
     if (seq !== initAppSeq) return;
