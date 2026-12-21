@@ -17,9 +17,9 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" defer></script>
   <!-- Envoi d'e-mails direct (EmailJS) -->
   <script src="https://cdn.jsdelivr.net/npm/@emailjs/browser@4/dist/email.min.js" defer></script>
-  <script src="js/db.js" defer></script>
+  <script src="js/db.js?v=20261221-0947" defer></script>
   <script src="js/cities-fr.js" defer></script>
-  <script src="js/app.js?v=20261221-0941" defer></script>
+  <script src="js/app.js?v=20261221-0947" defer></script>
 </head>
 <body>
 
@@ -1186,14 +1186,6 @@
           </div>
 
           <div class="card">
-            <h3>Export et import des données</h3>
-            <div class="actions">
-              <button type="button" class="primary" id="exportBtn">Exporter en JSON</button>
-              <label class="btn" style="margin-bottom:0;">Importer un fichier JSON<input type="file" id="importFile" accept="application/json" hidden></label>
-            </div>
-          </div>
-
-          <div class="card">
             <h3>Signaler un bug ou une amélioration</h3>
             <form id="bugReportForm">
               <div class="row">
@@ -1216,6 +1208,15 @@
               <button type="submit" id="bugSubmitBtn" class="primary mt-12">Envoyer</button>
               <p id="bugReportStatus" class="muted mt-8" style="min-height:20px;margin-bottom:0;"></p>
             </form>
+          </div>
+
+          <div class="card">
+            <h3>Sauvegarde complète (export / import)</h3>
+            <p class="muted" style="font-size:13.5px;">Copie de secours de tout le site : données, réglages, signature, documents et PDF. À garder en lieu sûr. Les documents privés sont ceux présents sur cet appareil.</p>
+            <div class="actions">
+              <button type="button" class="primary" id="exportBtn">Exporter la sauvegarde complète</button>
+              <label class="btn" style="margin-bottom:0;">Importer une sauvegarde<input type="file" id="importFile" accept="application/json" hidden></label>
+            </div>
           </div>
         </section>
       </main>

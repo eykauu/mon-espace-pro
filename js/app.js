@@ -6757,9 +6757,68 @@ on('saveSettings', 'click', async () => {
   }
 });
 
-on('exportBtn', 'click', () => {
-  const blob = new Blob([JSON.stringify({ app: 'MON ESPACE PRO', version: 3, exportedAt: new Date().toISOString(), settings, items }, null, 2)], { type: 'application/json' });
-  downloadBlob(`mon-espace-pro-${isoDate()}.json`, blob);
+on('exportBtn', 'click', async () => {
+  const btn = $('exportBtn');
+  const oldLabel = btn ? btn.textContent : '';
+  try {
+    if (btn) { btn.disabled = true; btn.textContent = 'Préparation de la sauvegarde…'; }
+    const uid = currentUser?.uid || '';
+    const [freshItems, freshSettings, localEntries, plannings, docs] = await Promise.all([
+      getAllItems(),
+      loadSettings(),
+      listLocalFiles().catch(() => []),
+      getSharedPlannings().catch(() => []),
+      getSharedDocs().catch(() => [])
+    ]);
+    const localFiles = [];
+    for (const entry of localEntries) {
+      const rawKey = String(entry?.id || '');
+      if (!rawKey || rawKey.startsWith('shared_') || !entry.file) continue;
+      let key = rawKey;
+      if (uid && rawKey.startsWith(`u_${uid}_`)) key = rawKey.slice(uid.length + 3);
+      else if (rawKey.startsWith('u_')) continue;
+      localFiles.push({
+        key,
+        name: entry.name || entry.file.name || 'fichier',
+        type: entry.file.type || 'application/octet-stream',
+        size: Number(entry.file.size) || 0,
+        dataBase64: await fileToBase64(entry.file)
+      });
+    }
+    const sharedPlanningsBackup = [];
+    for (const plan of plannings) {
+      sharedPlanningsBackup.push({ ...plan, dataBase64: await getChunksBase64(sharedPlanningsRef(), plan.id).catch(() => '') });
+    }
+    const sharedDocsBackup = [];
+    for (const doc of docs) {
+      sharedDocsBackup.push({ ...doc, dataBase64: doc.hasPdf ? await getChunksBase64(sharedDocsRef(), doc.id).catch(() => '') : '' });
+    }
+    let invitesBackup = [];
+    if (typeof isAdmin === 'function' && isAdmin()) {
+      invitesBackup = await getInvites().catch(() => []);
+    }
+    const payload = {
+      app: 'MON ESPACE PRO',
+      version: 4,
+      complete: true,
+      exportedAt: new Date().toISOString(),
+      profile: userProfile || null,
+      settings: freshSettings,
+      items: freshItems,
+      localFiles,
+      sharedPlannings: sharedPlanningsBackup,
+      sharedDocs: sharedDocsBackup,
+      invites: invitesBackup
+    };
+    const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
+    downloadBlob(`mon-espace-pro-sauvegarde-complete-${isoDate()}.json`, blob);
+    alert(`Sauvegarde complète exportée : ${freshItems.length} données, ${localFiles.length} fichiers privés, ${sharedPlanningsBackup.length} plannings communs, ${sharedDocsBackup.length} documents communs. Garde ce fichier en lieu sûr, il contient ta signature et tes documents.`);
+  } catch (err) {
+    console.error(err);
+    alert(`Export impossible : ${err.message || err}`);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = oldLabel; }
+  }
 });
 
 function importEntryDedupKey(x) {
@@ -6788,31 +6847,85 @@ on('importFile', 'change', async (e) => {
     if (!data || typeof data !== 'object' || (data.items !== undefined && !Array.isArray(data.items))) {
       throw new Error('Format JSON invalide');
     }
-    const existingKeys = new Set(items.map(importEntryDedupKey).filter(Boolean));
-    const filteredItems = (data.items || []).filter((entry) => {
-      if (!entry || typeof entry !== 'object' || !entry.kind) return false;
+    const existingByKey = new Map();
+    for (const entry of items) {
       const key = importEntryDedupKey(entry);
-      if (key) {
-        if (existingKeys.has(key)) return false;
-        existingKeys.add(key);
+      if (key && !existingByKey.has(key)) existingByKey.set(key, entry);
+    }
+    const idMap = new Map();
+    const filteredItems = [];
+    for (const entry of (data.items || [])) {
+      if (!entry || typeof entry !== 'object' || !entry.kind) continue;
+      const key = importEntryDedupKey(entry);
+      const existing = key ? existingByKey.get(key) : null;
+      if (existing) {
+        if (entry.id) idMap.set(String(entry.id), String(existing.id));
+        continue;
       }
-      return true;
-    });
+      if (key) existingByKey.set(key, entry);
+      filteredItems.push(entry);
+      if (entry.id) idMap.set(String(entry.id), String(entry.id));
+    }
     if (filteredItems.length) {
-      await importItemsBatch(filteredItems, false);
+      await importItemsBatch(filteredItems, true);
+    }
+    let restoredFiles = 0;
+    for (const lf of (Array.isArray(data.localFiles) ? data.localFiles : [])) {
+      if (!lf || !lf.key || !lf.dataBase64) continue;
+      const targetKey = idMap.get(String(lf.key)) || String(lf.key);
+      if (targetKey.startsWith('shared_')) continue;
+      await saveLocalPdf(targetKey, base64ToFile(lf.dataBase64, lf.name, lf.type)).catch(() => {});
+      restoredFiles++;
+    }
+    let restoredPlannings = 0;
+    if (Array.isArray(data.sharedPlannings) && data.sharedPlannings.length) {
+      const existingPlans = await getSharedPlannings().catch(() => []);
+      const planKeys = new Set(existingPlans.map((pl) => `${pl.weekStart || ''}|${pl.fileName || ''}`));
+      const planIds = new Set(existingPlans.map((pl) => String(pl.id)));
+      for (const plan of data.sharedPlannings) {
+        if (!plan || planIds.has(String(plan.id))) continue;
+        const key = `${plan.weekStart || ''}|${plan.fileName || ''}`;
+        if (planKeys.has(key)) continue;
+        await restoreSharedEntry(sharedPlanningsRef(), plan, plan.dataBase64 || '');
+        planKeys.add(key);
+        restoredPlannings++;
+      }
+      sharedPlannings = await getSharedPlannings().catch(() => sharedPlannings);
+    }
+    let restoredDocs = 0;
+    if (Array.isArray(data.sharedDocs) && data.sharedDocs.length) {
+      const existingDocs = await getSharedDocs().catch(() => []);
+      const docKeys = new Set(existingDocs.map((d) => `${d.type || ''}|${d.ref || ''}|${d.title || ''}|${d.fileName || ''}`));
+      const docIds = new Set(existingDocs.map((d) => String(d.id)));
+      for (const doc of data.sharedDocs) {
+        if (!doc || docIds.has(String(doc.id))) continue;
+        const key = `${doc.type || ''}|${doc.ref || ''}|${doc.title || ''}|${doc.fileName || ''}`;
+        if (docKeys.has(key)) continue;
+        await restoreSharedEntry(sharedDocsRef(), doc, doc.dataBase64 || '');
+        docKeys.add(key);
+        restoredDocs++;
+      }
+      sharedDocs = await getSharedDocs().catch(() => sharedDocs);
+      sharedDocsLoaded = true;
+    }
+    if (Array.isArray(data.invites) && data.invites.length && typeof isAdmin === 'function' && isAdmin()) {
+      const existingInvites = await getInvites().catch(() => []);
+      const codes = new Set(existingInvites.map((inv) => String(inv.code || inv.id || '')));
+      for (const inv of data.invites) {
+        const code = String(inv?.code || inv?.id || '');
+        if (!code || codes.has(code)) continue;
+        const payload = { ...inv };
+        delete payload.id;
+        await invitesRef().doc(code).set(payload).catch(() => {});
+        codes.add(code);
+      }
+      invites = await getInvites().catch(() => invites);
     }
     if (data.settings && typeof data.settings === 'object') {
-      const importedSettings = { ...data.settings };
-      delete importedSettings.leaveFirstName;
-      delete importedSettings.leaveLastName;
-      delete importedSettings.identityConfirmedFor;
-      delete importedSettings.savedSignatureDataUrl;
-      settings = {
-        ...DEFAULT_SETTINGS,
-        ...importedSettings,
-        savedSignatureDataUrl: settings.savedSignatureDataUrl || ''
-      };
+      settings = { ...DEFAULT_SETTINGS, ...data.settings };
       await saveSettingsToStorage(settings);
+      uploadedSigDataUrl = isValidSigDataUrl(settings.savedSignatureDataUrl) ? settings.savedSignatureDataUrl : '';
+      sigSource = uploadedSigDataUrl ? 'upload' : 'draw';
       setVal('rate', settings.rate);
       setVal('nightRate', settings.nightRate);
       setVal('gdRate', settings.gdRate);
@@ -6822,9 +6935,10 @@ on('importFile', 'change', async (e) => {
     await deduplicateIdenticalTimeEntries().catch((err) => console.warn('Nettoyage doublons impossible :', err));
     await syncExistingPointagesWithPlanning();
     renderAll();
-    alert('Import terminé.');
-  } catch {
-    alert('Fichier JSON invalide.');
+    alert(`Import terminé : ${filteredItems.length} données restaurées, ${restoredFiles} fichiers privés, ${restoredPlannings} plannings communs, ${restoredDocs} documents communs.`);
+  } catch (err) {
+    console.error(err);
+    alert('Fichier de sauvegarde invalide ou import impossible.');
   } finally {
     e.target.value = '';
   }

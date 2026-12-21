@@ -568,3 +568,52 @@ async function deleteLocalPdf(docId) {
     tx.onerror = () => reject(tx.error);
   });
 }
+
+/* =========================================
+   SAUVEGARDE COMPLÈTE (EXPORT / IMPORT)
+   ========================================= */
+async function listLocalFiles() {
+  const db = await openLocalPdfDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(PDF_STORE, 'readonly');
+    const req = tx.objectStore(PDF_STORE).getAll();
+    req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function getChunksBase64(collectionRef, docId) {
+  const snap = await collectionRef
+    .doc(String(docId))
+    .collection('chunks')
+    .orderBy('index', 'asc')
+    .get();
+  return snap.docs.map((d) => d.data().data || '').join('');
+}
+
+async function restoreSharedEntry(collectionRef, payload, base64) {
+  const data = { ...payload };
+  delete data.id;
+  delete data.dataBase64;
+  const chunks = [];
+  if (base64) {
+    for (let i = 0; i < base64.length; i += PDF_CHUNK_SIZE) {
+      chunks.push(base64.slice(i, i + PDF_CHUNK_SIZE));
+    }
+  }
+  data.chunkCount = chunks.length;
+  const docRef = collectionRef.doc();
+  try {
+    if (chunks.length) await uploadPdfChunks(docRef, chunks);
+    await docRef.set(data);
+  } catch (err) {
+    await deleteDocWithChunks(docRef).catch(() => {});
+    throw err;
+  }
+  return docRef.id;
+}
+
+function base64ToFile(base64, fileName, type) {
+  const bytes = decodeBase64Block(String(base64 || ''));
+  return new File([bytes], fileName || 'fichier', { type: type || 'application/octet-stream' });
+}
