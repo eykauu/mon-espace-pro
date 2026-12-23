@@ -1343,6 +1343,13 @@ th { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spa
   text-transform: uppercase;
   color: var(--muted);
 }
+
+/* Point 28 : dans les résultats de recherche, les extraits contenant de
+   longues suites sans espaces (points de suite du sommaire, chaînes
+   compactes) doivent casser dans leur carte au lieu de déborder à droite.
+   Scopé à #docResults ; overflow-wrap:anywhere n'agit que sur les lignes
+   qui déborderaient, les extraits normaux sont inchangés. */
+#docResults .result p { overflow-wrap: anywhere; }
 footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: center; }
 
 /* --- RESPONSIVE --- */

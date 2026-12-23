@@ -5975,6 +5975,35 @@ function findBestMatch(doc, q, terms) {
   return null;
 }
 
+// Point 27 : second passage du même document, sur une page DIFFÉRENTE du match
+// principal — pour qu'une recherche propose le sommaire ET le passage direct
+// dans le corps du texte (avant, seul le meilleur match était affiché).
+function findAdditionalMatch(doc, q, terms, first) {
+  if (!first || !first.inText) return null;
+  const text = doc.text || '', norm = normalizeText(text);
+
+  // 1) Première autre occurrence exacte située sur une autre page.
+  let pos = 0;
+  while ((pos = norm.indexOf(q, pos)) !== -1) {
+    const page = getPageNumber(text, pos);
+    if (page !== first.page) return { score: 3, index: pos, page, inText: true };
+    pos += Math.max(1, q.length);
+  }
+
+  // 2) Sinon : première fenêtre (ancre + tous les termes) sur une autre page.
+  const anchor = terms.find((t) => /\d/.test(t)) || terms.slice().sort((a, b) => b.length - a.length)[0];
+  pos = 0;
+  while (anchor && (pos = norm.indexOf(anchor, pos)) !== -1) {
+    const win = norm.slice(Math.max(0, pos - 150), pos + anchor.length + 150);
+    if (terms.every((t) => win.includes(t))) {
+      const page = getPageNumber(text, pos);
+      if (page !== first.page) return { score: 2, index: pos, page, inText: true };
+    }
+    pos += anchor.length;
+  }
+  return null;
+}
+
 function docSortKey(doc) {
   const raw = `${doc.ref || ''} ${doc.title || ''}`.trim();
   const m = raw.match(/\b(?:DTS|ISF)\s*[-–—:/]?\s*(16\s*[ab]|18|15|14|13|11|10|[13456789t]|\d+[a-z]?)\b/i);
@@ -6035,13 +6064,22 @@ function searchDocs() {
   if (!q) { $('docResults').innerHTML = '<p class="muted" style="margin:0;">Tape un mot-clé pour rechercher dans les DTS/ISF publiés.</p>'; return; }
   const terms = q.split(/\s+/);
 
+  // Point 27 : jusqu'à 2 passages par document, sur des pages distinctes —
+  // le match principal d'abord (souvent le sommaire), puis le passage direct.
   const ranked = sharedDocs
-    .map((doc) => ({ doc, match: findBestMatch(doc, q, terms) }))
-    .filter((r) => r.match)
+    .map((doc) => {
+      const match = findBestMatch(doc, q, terms);
+      if (!match) return null;
+      const matches = [match];
+      const extra = findAdditionalMatch(doc, q, terms, match);
+      if (extra) matches.push(extra);
+      return { doc, match, matches };
+    })
+    .filter((r) => r)
     .sort((a, b) => b.match.score - a.match.score);
 
   $('docResults').innerHTML = ranked.length
-    ? ranked.map(({ doc, match }) => {
+    ? ranked.map(({ doc, matches }) => matches.map((match) => {
         let excerptHtml = '';
         if (match.inText && doc.text) {
           const start = Math.max(0, match.index - 80), end = Math.min(doc.text.length, match.index + 220);
@@ -6058,7 +6096,7 @@ function searchDocs() {
             </div>
             ${excerptHtml}
           </div>`;
-      }).join('')
+      }).join('')).join('')
     : '<div class="empty">Aucun passage précis trouvé.</div>';
 }
 
