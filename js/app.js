@@ -5777,6 +5777,17 @@ window.openSharedDocAtPage = async (docId, pageNum = 1) => {
     currentPdfUrl = URL.createObjectURL(file);
     currentPdfPageUrl = `${currentPdfUrl}#page=${pageNum}&navpanes=0&view=FitH`;
     $('docViewerTitle').textContent = `${doc.ref || doc.title || doc.fileName} — Page ${pageNum}`;
+
+    // Point 22 (2026-12-23) : les lecteurs PDF natifs (iOS Safari, et
+    // Brave/Chrome en iframe blob) ignorent le fragment #page=N — le
+    // document s'ouvrait toujours à la page 1, alors que la recherche avait
+    // trouvé la bonne page. On affiche donc le PDF avec le lecteur PDF.js
+    // de l'appli (même moteur que la visionneuse de plannings), qui défile
+    // jusqu'à la page demandée. Repli sur l'iframe historique si PDF.js est
+    // absent ou si le rendu échoue. Vaut pour tous les écrans (demande
+    // explicite de Maxime, iPhone ET PC).
+    if (window.pdfjsLib && await renderSharedDocWithPdfJs(file, pageNum, seq)) return;
+    if (seq !== docLoadSeq) return;
     $('docViewerHint').textContent = $('docSearch').value.trim() ? `Astuce : Ctrl + F dans le PDF pour surligner « ${$('docSearch').value.trim()} ».` : '';
     $('docViewerContent').innerHTML = `<iframe class="preview-pdf" src="${currentPdfPageUrl}"></iframe>`;
   } catch (err) {
@@ -5785,6 +5796,82 @@ window.openSharedDocAtPage = async (docId, pageNum = 1) => {
     $('docViewerContent').innerHTML = `<div class="empty">Erreur lors du chargement : ${esc(err.message || err)}</div>`;
   }
 };
+
+// Point 22 : rendu PDF.js en canvas de la visionneuse de documents.
+// Les pages sont rendues une à une, dans l'ordre (rendu progressif) ; dès
+// que la page demandée est rendue, le conteneur défile jusqu'à elle, sans
+// attendre les pages suivantes. Chaque canvas est identifiable
+// (id docPage-N + data-page) et précédé d'un petit libellé de page.
+// Retourne true si l'affichage canvas a pris en charge le document, false
+// pour laisser l'appelant retomber sur l'iframe historique.
+// Arrêt propre : closeDocViewer() et toute nouvelle ouverture incrémentent
+// docLoadSeq, ce qui interrompt la boucle au prochain contrôle et déclenche
+// le pdf.destroy() du finally.
+async function renderSharedDocWithPdfJs(file, pageNum, seq) {
+  let pdf = null;
+  try {
+    pdf = await loadPdfDocument(file);
+    if (seq !== docLoadSeq) return true;
+    const totalPages = pdf.numPages;
+    const targetPage = Math.min(Math.max(1, Number(pageNum) || 1), totalPages);
+
+    const wrap = document.createElement('div');
+    wrap.className = 'plan-canvas-wrap doc-canvas-wrap';
+    $('docViewerContent').replaceChildren(wrap);
+    $('docViewerHint').textContent = `Page ${targetPage} sur ${totalPages}`;
+    let targetLabelEl = null;
+    // Défile le conteneur seul (pas la fenêtre) jusqu'au libellé de la page
+    // visée, pour que la page s'affiche avec son numéro en haut du cadre.
+    const scrollToTargetLabel = () => {
+      if (!targetLabelEl) return;
+      const wrapRect = wrap.getBoundingClientRect();
+      const labelRect = targetLabelEl.getBoundingClientRect();
+      wrap.scrollTop += labelRect.top - wrapRect.top - 4;
+    };
+
+    const containerWidth = Math.max(320, ($('docViewerContent')?.clientWidth || 800) - 8);
+    // Même plafond mémoire que la visionneuse de plannings (§8.3).
+    const scaleFactor = Math.min(totalPages > 4 ? 1.5 : 2, Math.max(1.25, (window.devicePixelRatio || 1) * 1.25));
+
+    for (let p = 1; p <= totalPages; p++) {
+      const page = await pdf.getPage(p);
+      if (seq !== docLoadSeq) return true;
+      const baseViewport = page.getViewport({ scale: 1 });
+      const fitScale = (containerWidth / baseViewport.width) * scaleFactor;
+      const viewport = page.getViewport({ scale: fitScale });
+
+      const canvas = document.createElement('canvas');
+      canvas.className = 'plan-page-canvas';
+      canvas.id = `docPage-${p}`;
+      canvas.dataset.page = String(p);
+      canvas.width = Math.round(viewport.width);
+      canvas.height = Math.round(viewport.height);
+      const ctx = canvas.getContext('2d', { alpha: false });
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      await page.render({ canvasContext: ctx, viewport, intent: 'display' }).promise;
+      if (seq !== docLoadSeq) return true;
+
+      const label = document.createElement('div');
+      label.className = 'doc-page-label';
+      label.textContent = `Page ${p} / ${totalPages}`;
+      wrap.appendChild(label);
+      wrap.appendChild(canvas);
+      if (p === targetPage) targetLabelEl = label;
+
+      if (p === targetPage && targetPage > 1) scrollToTargetLabel();
+    }
+    // Ré-alignement final : le rendu progressif des pages suivantes a pu
+    // décaler légèrement le conteneur (ancrage de défilement du navigateur).
+    if (targetPage > 1) scrollToTargetLabel();
+    return true;
+  } catch (err) {
+    console.error(err);
+    return false;
+  } finally {
+    if (pdf) await pdf.destroy().catch(() => {});
+  }
+}
 
 window.downloadSharedDoc = async (docId) => {
   const doc = sharedDocs.find((x) => x.id === docId);

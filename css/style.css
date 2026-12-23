@@ -1331,6 +1331,18 @@ table { width: 100%; border-collapse: collapse; min-width: 580px; }
 th, td { text-align: left; padding: 12px 10px; border-bottom: 1px solid var(--border); }
 th { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; }
 .preview-pdf { width: 100%; height: 640px; border: 1px solid var(--border); border-radius: var(--radius-md); background: #fff; }
+
+/* Point 22 : visionneuse de documents en canvas PDF.js — le conteneur
+   réutilise .plan-canvas-wrap ; on neutralise le curseur « grab » (pas de
+   déplacement à la souris ici) et chaque page est précédée d'un libellé. */
+.doc-canvas-wrap { cursor: auto; }
+.doc-page-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
 footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: center; }
 
 /* --- RESPONSIVE --- */
