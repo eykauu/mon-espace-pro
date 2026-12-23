@@ -1371,6 +1371,11 @@ th { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spa
 #docResults .toc-page { flex: 0 0 auto; font-weight: 700; }
 #docResults .toc-tail { display: block; margin-top: 4px; overflow-wrap: anywhere; }
 
+/* Point 36 : intitulé de chapitre mis en exergue dans la carte résultat
+   de la recherche — numéro de section + titre en gras sobre, suivi du
+   début du texte du chapitre nettoyé (renderChapterHeadingExcerpt). */
+#docResults .doc-hit-title { font-size: 15.5px; font-weight: 700; margin-top: 3px; overflow-wrap: anywhere; }
+
 /* Point 35 : Bibliothèque technique — « Documents publiés » avant
    « Publication administrateur » sur PC également (même inversion que le
    point G mobile du lot des 17 points iPhone). #docs passe en flex colonne

@@ -6394,7 +6394,9 @@ function findAdditionalMatch(doc, q, terms, first) {
       pool.sort((a, b) => (b.score - a.score) || (a.index - b.index));
     }
     const c = pool[0];
-    return { score: c.score, index: c.index, page: c.page, inText: true };
+    // Point 36 : le palier 0 est l'intitulé du chapitre — searchDocs le
+    // présente comme un titre (voir renderChapterHeadingExcerpt).
+    return { score: c.score, index: c.index, page: c.page, inText: true, ...(t === 0 ? { heading: true, section, phraseStart: c.start } : {}) };
   }
   return null;
 }
@@ -6454,6 +6456,73 @@ function renderDocs() {
   searchDocs();
 }
 
+// Point 36 : les extraits doivent refléter le contenu réel de la page.
+// (a) Glyphes parasites d'extraction PDF (zone privée des polices symbole,
+// formes géométriques, dingbats) : deux glyphes fréquents et porteurs de
+// sens sont convertis (F0B1 → ±, F0B7 → •), les autres sont supprimés.
+function cleanPdfGlyphs(s) {
+  return String(s ?? '')
+    .replace(/\uf0b1/g, '±')
+    .replace(/\uf0b7/g, '•')
+    .replace(/[\ue000-\uf8ff\u2500-\u25ff\u2600-\u27bf]/g, '');
+}
+
+// (b) En-tête/pied courant qui précède le passage en tête d'extrait :
+// motifs génériques observés sur les DTS réelles (société, référence du
+// document, version datée, page imprimée du pied, « Retour Sommaire »,
+// ligne de classification).
+const EXCERPT_BOILERPLATE_RES = [
+  /SNCF\s+Réseau\s+SA/gi,
+  /SNCF\s+RÉSEAU\s+SA/g,
+  /\b[A-Z]{2}\d{4,}\s*-\s*/g,
+  /Version\s+\d+\s+du\s+\d{2}[-/]\d{2}[-/]\d{4}/gi,
+  /\bPage\s+(?:\d+|[ivx]+)\b/gi,
+  /Retour\s+Sommaire/gi,
+  /Référentiel\s+Ingénierie/gi,
+  /Document\s+opérationnel\s+Interne/gi
+];
+
+// Nettoie la tête d'un extrait ordinaire (tout ce qui précède le passage,
+// à l'offset matchOffset dans rawExcerpt) : retire le boilerplate
+// d'en-tête/pied et le marqueur [Page N] en toute tête (la carte affiche
+// déjà la page), puis garantit un début à une frontière de mot — si la
+// fenêtre a coupé le texte au milieu d'un mot (caractère précédent dans
+// le texte complet), le premier mot tronqué est abandonné. Les glyphes
+// sont nettoyés par l'appelant après coup (cleanPdfGlyphs), pour ne pas
+// décaler l'offset du passage.
+function cleanExcerptHead(rawExcerpt, matchOffset, fullText, absStart) {
+  let head = rawExcerpt.slice(0, matchOffset);
+  const tail = rawExcerpt.slice(matchOffset);
+  head = head.replace(/^\s*\[Page \d+\]\s*/, ' ');
+  for (const re of EXCERPT_BOILERPLATE_RES) head = head.replace(re, ' ');
+  head = head.replace(/\s+/g, ' ');
+  const headTrim = head.replace(/^\s+/, '');
+  const truncated = absStart > 0 && /[\p{L}\p{N}]/u.test(fullText.charAt(absStart - 1)) && /^[\p{L}\p{N}]/u.test(headTrim);
+  if (truncated) head = headTrim.replace(/^\S+\s*/, ' ');
+  return (head + tail).replace(/^\s+/, '');
+}
+
+// Point 36 : quand le passage est l'intitulé du chapitre (match « heading »
+// de findAdditionalMatch, points 29/33), la carte le présente comme un
+// titre — numéro de section + intitulé, en exergue sobre — suivi des
+// premières lignes propres du texte du chapitre, comme la page se lit
+// réellement (aucun en-tête courant, aucun glyphe parasite).
+function renderChapterHeadingExcerpt(doc, match, q, terms) {
+  const text = doc.text || '';
+  const pIdx = match.phraseStart ?? match.index;
+  const before = text.slice(Math.max(0, pIdx - 14), pIdx);
+  const sm = before.match(/(\d+(?:\.\d+)*)\.?\s*$/);
+  const titleStart = sm ? pIdx - sm[0].length : pIdx;
+  const pm = text.slice(pIdx, pIdx + q.length + 12).match(new RegExp('^' + accentInsensitivePattern(q), 'i'));
+  const titleEnd = pIdx + (pm ? pm[0].length : q.length);
+  const title = cleanPdfGlyphs(text.slice(titleStart, titleEnd)).replace(/\s+/g, ' ').trim();
+  const body = cleanPdfGlyphs(text.slice(titleEnd, titleEnd + 300)).split('[Page ')[0].replace(/\s+/g, ' ').trim();
+  return `<div style="margin:8px 0 0;font-size:14px;"><strong style="color:var(--peach);">[Page ${match.page}]</strong>`
+    + `<div class="doc-hit-title">${highlightExcerpt(title, terms)}</div>`
+    + (body ? `<p style="margin:4px 0 0;">${highlightExcerpt(body, terms)}…</p>` : '')
+    + `</div>`;
+}
+
 function searchDocs() {
   const q = normalizeText($('docSearch').value).trim();
   if (!q) { $('docResults').innerHTML = '<p class="muted" style="margin:0;">Tape un mot-clé pour rechercher dans les DTS/ISF publiés.</p>'; return; }
@@ -6476,16 +6545,20 @@ function searchDocs() {
   $('docResults').innerHTML = ranked.length
     ? ranked.map(({ doc, matches }) => matches.map((match) => {
         let excerptHtml = '';
-        if (match.inText && doc.text) {
+        if (match.inText && doc.text && match.heading) {
+          // Point 36 : intitulé de chapitre — présenté comme un titre,
+          // suivi du début du texte du chapitre (fonction dédiée).
+          excerptHtml = renderChapterHeadingExcerpt(doc, match, q, terms);
+        } else if (match.inText && doc.text) {
           const start = Math.max(0, match.index - 80);
           let end = Math.min(doc.text.length, match.index + 220);
           // Point 33 : compléter l'entrée de sommaire coupée par la fenêtre.
           end = completeSommaireEntryEnd(doc.text, start, end);
           const rawExcerpt = doc.text.slice(start, end);
-          const tocHtml = renderSommaireExcerpt(rawExcerpt, terms);
+          const tocHtml = renderSommaireExcerpt(cleanPdfGlyphs(rawExcerpt), terms);
           excerptHtml = tocHtml
             ? `<div style="margin:8px 0 0;font-size:14px;"><strong style="color:var(--peach);">[Page ${match.page}]</strong>${tocHtml}</div>`
-            : `<p style="margin:8px 0 0;font-size:14px;"><strong style="color:var(--peach);">[Page ${match.page}]</strong> …${highlightExcerpt(rawExcerpt, terms)}…</p>`;
+            : `<p style="margin:8px 0 0;font-size:14px;"><strong style="color:var(--peach);">[Page ${match.page}]</strong> …${highlightExcerpt(cleanPdfGlyphs(cleanExcerptHead(rawExcerpt, match.index - start, doc.text, start)), terms)}…</p>`;
         } else if (doc.keys) {
           excerptHtml = `<p class="muted" style="margin:6px 0 0;font-size:13.5px;">Mots-clés : ${esc(doc.keys)}</p>`;
         }
