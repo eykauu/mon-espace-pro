@@ -1268,6 +1268,18 @@ details.drawer-box[open] > summary.drawer-summary > span:first-child::before {
   border-color: rgba(255, 255, 255, 0.24);
 }
 
+/* Déplacements : la semaine en cours en blanc, sur TOUS les écrans
+   (lot « calendrier » 2026-12-23, point 13 — avant : mobile uniquement).
+   La classe dep-week-current est posée par renderTravel dans app.js ;
+   la barre latérale colorée du statut reste visible via le box-shadow. */
+.dep-week-row.dep-week-current {
+  background: #ffffff;
+  border-color: #ffffff;
+}
+.dep-week-row.dep-week-current .dep-week-num { color: #172334; }
+.dep-week-row.dep-week-current .dep-week-site { color: #43536a; }
+.dep-week-row.dep-week-current .dep-cost-unit { color: #43536a; }
+
 .dep-dot-dep { background: var(--peach); }
 .dep-dot-cp { background: #3b82f6; }
 .dep-dot-conge { background: #22c55e; }
@@ -1966,22 +1978,125 @@ footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: c
   /* E. Point 14 : en-têtes de date des pointages toujours sur une ligne. */
   .identity27 strong { white-space: nowrap; font-size: 13px; }
 
-  /* F. Point 5 : Déplacements — la semaine en cours en blanc
-     (la classe dep-week-current est posée par renderTravel dans app.js ;
-     la barre latérale colorée du statut reste visible via le box-shadow). */
-  .dep-week-row.dep-week-current {
-    background: #ffffff;
-    border-color: #ffffff;
-  }
-  .dep-week-row.dep-week-current .dep-week-num { color: #172334; }
-  .dep-week-row.dep-week-current .dep-week-site { color: #43536a; }
-  .dep-week-row.dep-week-current .dep-cost-unit { color: #43536a; }
+  /* F. Point 5 du lot précédent : semaine en cours en blanc dans Déplacements.
+     Règles déplacées dans le CSS de base (tous écrans) par le point 13 du
+     lot « calendrier » 2026-12-23 — voir .dep-week-row.dep-week-current
+     dans la partie Déplacements, plus haut dans ce fichier. */
 
   /* G. Point 6 : Bibliothèque technique — « Documents publiés » avant
      « Publication administrateur » (mobile uniquement, PC inchangé). */
   #docs { display: flex; flex-direction: column; }
   #docs > .card:has(#docList) { order: 4; }
   #docAdminCard { order: 5; }
+
+  /* ===== LOT 2 IPHONE 2026-12-23 (lot « calendrier », 16 demandes) ===== */
+
+  /* RÉGRESSIONS dates/mois (points 4, 10, 12, 15, 16 + centrage point 9).
+     Cause racine, vérifiée par mesure : la grille 2 colonnes du lot précédent
+     est correcte (mesurée sans superposition sous Chromium), mais les
+     contrôles NATIFS date/month/time d'iOS Safari ont une largeur intrinsèque
+     minimale (le format « JJ/MM/AAAA » + l'indicateur) supérieure aux ~163 px
+     d'une colonne ; iOS refuse de les réduire malgré width:100%/min-width:0,
+     donc le contrôle déborde VISUELLEMENT sur le champ voisin (superposition)
+     ou hors de la carte. En appearance:none, le contrôle se comporte comme un
+     champ texte ordinaire et respecte enfin la largeur de sa colonne.
+     Le pseudo ::-webkit-date-and-time-value est aussi bridé (min-width:0). */
+  #timeForm input[type="date"], #timeForm input[type="time"], #timeForm input[type="month"],
+  #leaveForm input[type="date"], #leaveForm input[type="time"], #leaveForm input[type="month"],
+  #siteForm input[type="date"], #siteForm input[type="time"], #siteForm input[type="month"],
+  #payImport input[type="date"], #payImport input[type="time"], #payImport input[type="month"],
+  #cpForm input[type="date"], #cpForm input[type="time"], #cpForm input[type="month"],
+  #cpPayForm input[type="date"], #cpPayForm input[type="time"], #cpPayForm input[type="month"],
+  #planForm input[type="date"], #planForm input[type="time"], #planForm input[type="month"],
+  #panel-compare input[type="month"],
+  #salaryMonth {
+    -webkit-appearance: none;
+    appearance: none;
+  }
+  #timeForm input[type="date"]::-webkit-date-and-time-value,
+  #timeForm input[type="time"]::-webkit-date-and-time-value,
+  #leaveForm input[type="date"]::-webkit-date-and-time-value,
+  #siteForm input[type="date"]::-webkit-date-and-time-value,
+  #payImport input[type="month"]::-webkit-date-and-time-value,
+  #cpForm input[type="date"]::-webkit-date-and-time-value,
+  #cpPayForm input[type="date"]::-webkit-date-and-time-value,
+  #planForm input[type="date"]::-webkit-date-and-time-value {
+    margin: 0;
+    min-width: 0;
+    text-align: left;
+  }
+
+  /* Point 4 : Nouveau pointage — Date et Type en deux colonnes distinctes ;
+     le 3e champ de la rangée (N° chantier) passe en pleine largeur dessous,
+     au lieu d'être écrasé dans la grille 2 colonnes. */
+  #timeForm .row:has(> .field > #tDate) > .field:nth-child(3) { grid-column: 1 / -1; }
+
+  /* Point 9 : champs mois réellement centrés (suivi prévisionnel ET analyse
+     de paie). Le champ du suivi est recadré à 240 px et centré dans la carte
+     (la règle générale .field { max-width: none !important } ci-dessus
+     annulait son max-width d'origine) ; la valeur du mois est centrée via
+     le pseudo (marges auto), ce que text-align seul ne fait pas sous iOS. */
+  .field:has(> #salaryMonth) { max-width: 240px !important; margin-inline: auto; }
+  #salaryMonth, #cmpMonth { text-align: center; }
+  #salaryMonth::-webkit-date-and-time-value,
+  #cmpMonth::-webkit-date-and-time-value { margin: 0 auto; text-align: center; }
+
+  /* Point 5 : historique des pointages — la ligne d'identité (type de
+     service, heures) reste sur une ligne propre, sans retour sauvage. */
+  .identity27 small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* Point 6 : les trois cases « Heures déduites / Retenue employeur /
+     Impact net » des cartes d'absence sur UNE ligne en 3 colonnes
+     (le bloc mobile ≤680 px les empilait en 1 colonne). */
+  .details27 { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 10px; }
+  .details27 small { font-size: 10px; line-height: 1.3; }
+  .details27 strong { font-size: 14px; }
+
+  /* Point 3 : lignes de détail de paie (cartes « Mes salaires mensuels ») —
+     chaque ligne sur UNE ligne : libellé en nowrap (tronqué proprement si
+     vraiment trop long) et montant toujours visible à droite. */
+  .salary24line { flex-wrap: nowrap; font-size: 11.5px; gap: 8px; }
+  .salary24line span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+
+  /* Point 3 (suite) : Analyse de paie — les segments du récapitulatif du
+     bulletin (Brut, Net payé, GD, Repas, Nuit, Trajets, Cumul) ne se coupent
+     plus au milieu : chacun reste entier sur sa ligne. */
+  #cmpInfo .cmp-seg { white-space: nowrap; }
+
+  /* Point 2 : titre du dernier planning publié sur UNE ligne. */
+  #planViewerTitle { font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* Points 7 et 8 : bas de la carte Salaires — « Brut » et « Net employeur
+     estimé » sur la même ligne, « Indemnités » sur sa propre ligne, et la
+     phrase d'explication des 75 % sur une seule ligne. */
+  #v15PayDetail .v15-pair { white-space: nowrap; font-size: 12px; }
+  #v15PayDetail .v15-ind { display: block; }
+  #v15PayDetail .v15-sep { display: none; }
+  #v15PayDetail > p { white-space: nowrap; font-size: 10.5px !important; }
+
+  /* Point 14 : Bibliothèque technique — boutons sur une ligne.
+     a) Sur chaque document publié : Ouvrir le PDF / Télécharger / Supprimer. */
+  #docList .result { flex-direction: column; align-items: stretch; gap: 8px; }
+  #docList .result .actions { display: flex; flex-wrap: nowrap; gap: 6px; width: 100%; }
+  #docList .result .actions button {
+    flex: 1 1 0;
+    min-width: 0;
+    white-space: nowrap;
+    padding: 8px 5px;
+    font-size: 12px;
+  }
+  /* b) En-tête « Documents publiés » : Actualiser / Masquer / Tout supprimer.
+     Le petit badge « Admin » du bouton Tout supprimer est masqué en mobile :
+     c'est lui qui faisait passer le bouton à la ligne. */
+  #docs .card:has(#docList) .panel-head .actions { flex-wrap: nowrap; gap: 6px; width: 100%; }
+  #docs .card:has(#docList) .panel-head .actions button {
+    flex: 1 1 0;
+    min-width: 0;
+    white-space: nowrap;
+    padding: 8px 5px;
+    font-size: 12px;
+  }
+  #deleteAllDocsBtn .admin-inline-badge { display: none; }
 }
 
 @media (max-width: 390px) {

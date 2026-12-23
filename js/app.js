@@ -1618,8 +1618,11 @@ function renderWeekSiteDisplay(matches, wLabel, applyFallbackSites) {
   if (!hasSplitDays || uniqueLabels.length === 1) {
     const m = activeMatches[0];
     $('dashSite').textContent = m.label;
+    // Point 17 du lot « calendrier » (2026-12-23) : le libellé de type de
+    // semaine a été supprimé à la demande de Maxime — plus aucune mention
+    // quand les jours ne sont pas découpés dans le planning.
     const meta = [
-      hasSplitDays ? m.daysShort : 'Semaine normale',
+      hasSplitDays ? m.daysShort : '',
       m.city && m.code3 ? `Chantier ${m.code3}` : '',
       m.shift,
       wLabel
@@ -3647,7 +3650,7 @@ function renderSalary() {
 
   $('v15PayDetail').innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
-      <span>Brut : <b>${money(p.gross)}</b> · Net employeur estimé : <b>${money(p.gross * netCoef())}</b> · Indemnités : <b style="color:var(--peach);">${money(p.gdTotal)}</b></span>
+      <span><span class="v15-pair">Brut : <b>${money(p.gross)}</b> · Net employeur estimé : <b>${money(p.gross * netCoef())}</b></span><span class="v15-sep"> · </span><span class="v15-ind">Indemnités : <b style="color:var(--peach);">${money(p.gdTotal)}</b></span></span>
       <b style="color:var(--peach);font-size:16px;">Total employeur estimé : ${money(p.gross * netCoef() + p.gdTotal)}</b>
     </div>
     <p class="muted" style="margin:6px 0 0;font-size:13px;">Estimation à 75 % du brut (hors trajets et versements CIBTP).</p>
@@ -3817,7 +3820,7 @@ function renderPayslips() {
     (x) => x.month,
     (x) => `
       <div class="result" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin:6px 0;">
-        <div><b>${esc(x.month)}</b> · ${esc(x.fileName)} ${x.net ? '· <b style="color:var(--peach);">' + money(x.net) + '</b>' : ''}${x.parseStatus === 'no-text' ? ' · <span class="tag" title="PDF scanné sans texte sélectionnable : valeurs non détectées automatiquement">PDF scanné — texte non détecté</span>' : ''}</div>
+        <div><b>${esc(monthLabelFR(x.month))}</b>${x.net ? ' · <b style="color:var(--peach);">' + money(x.net) + '</b>' : ''}${x.parseStatus === 'no-text' ? ' · <span class="tag" title="PDF scanné sans texte sélectionnable : valeurs non détectées automatiquement">PDF scanné — texte non détecté</span>' : ''}</div>
         <div class="actions">
           <button type="button" onclick="openPayslipPdf(${jsArg(x.id)})">Consulter</button>
           <button type="button" onclick="exportLocalFile(${jsArg(x.id)})">Exporter PDF</button>
@@ -4105,7 +4108,7 @@ window.cmpLoad = async () => {
     if (parsed.night != null) parts.push(`Nuit : ${money(parsed.night)}`);
     if (parsed.route != null) parts.push(`Trajets : ${money(parsed.route)}`);
     if (parsed.cumHours != null) parts.push(`Cumul annuel : ${hoursLabel(parsed.cumHours)}`);
-    $('cmpInfo').innerHTML = `<b>Bulletin ${esc(payMonth)} (${esc(autoSlip.slip.fileName)})</b> <span class="muted">· heures & nuit : ${esc(monthLabelFR(payMonth))} · déplacements : ${esc(monthLabelFR(prevMonth))}</span><br><span class="muted">${esc(parts.join(' · '))}</span>`;
+    $('cmpInfo').innerHTML = `<b>Bulletin ${esc(payMonth)} (${esc(autoSlip.slip.fileName)})</b> <span class="muted">· heures & nuit : ${esc(monthLabelFR(payMonth))} · déplacements : ${esc(monthLabelFR(prevMonth))}</span><br><span class="muted">${parts.map((p) => '<span class="cmp-seg">' + esc(p) + '</span>').join(' · ')}</span>`;
   } else {
     $('cmpInfo').innerHTML = `<b>Bulletin ${esc(payMonth)}</b> <span class="muted">· heures & nuit : ${esc(monthLabelFR(payMonth))} · déplacements : ${esc(monthLabelFR(prevMonth))}</span><br><span class="muted">Aucun bulletin PDF importé pour ${esc(payMonth)}. Importe-le dans « Mes bulletins de paie » pour remplir automatiquement les données.</span>`;
   }
