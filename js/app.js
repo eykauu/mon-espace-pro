@@ -875,7 +875,42 @@ on('registerForm', 'submit', async (e) => {
 
 on('logoutBtn', 'click', () => auth.signOut());
 
+// Garde de présence des fichiers sections (point 44) : la découpe charge
+// 8 fichiers js/app-section-*.js après le socle. Chacun doit avoir défini sa
+// fonction représentative avant l'initialisation ; si un fichier manque
+// (déploiement incomplet), on affiche l'écran d'erreur d'amorçage avec son
+// nom plutôt que de casser silencieusement au premier usage de sa page.
+const MEP_SECTION_PROBES = [
+  ['js/app-section-accueil.js', 'renderDashSalary'],
+  ['js/app-section-pointages.js', 'renderTimesByWeekFolders'],
+  ['js/app-section-salaires.js', 'renderSalary'],
+  ['js/app-section-deplacements.js', 'renderTravel'],
+  ['js/app-section-bibliotheque.js', 'renderDocs'],
+  ['js/app-section-administratifs.js', 'renderAdminDocs'],
+  ['js/app-section-rapports.js', 'sanitizeReportHtml'],
+  ['js/app-section-parametres.js', 'renderInvites']
+];
+function mepMissingSectionFiles() {
+  return MEP_SECTION_PROBES
+    .filter(([, fnName]) => typeof window[fnName] !== 'function')
+    .map(([fileName]) => fileName);
+}
+function showBootError(detail) {
+  const el = $('bootError');
+  if (!el) return;
+  if (detail) {
+    const detailEl = $('bootErrorDetail');
+    if (detailEl) detailEl.textContent = detail;
+  }
+  el.classList.remove('hidden');
+}
+
 document.addEventListener('DOMContentLoaded', () => {
+  const missingSections = mepMissingSectionFiles();
+  if (missingSections.length) {
+    showBootError(`Fichier manquant : ${missingSections.join(', ')}. Le site ne peut pas démarrer complètement — réessaie, et si le problème persiste, signale-le.`);
+    return;
+  }
   checkUrlInvite();
   if (window.__MEP_FIREBASE_OK && auth) auth.onAuthStateChanged(async (user) => {
     if (isRegistering) return;

@@ -524,7 +524,7 @@ async function renderSharedDocWithPdfJs(file, pageNum, seq) {
         unrenderPage(farthest);
       }
     };
-    const renderPage = async (p) => {
+    const renderDocPage = async (p) => {
       const s = slots.get(p);
       if (!s || s.canvas || renderingPages.has(p) || seq !== docLoadSeq) return;
       renderingPages.add(p);
@@ -561,7 +561,7 @@ async function renderSharedDocWithPdfJs(file, pageNum, seq) {
         for (const entry of entries) {
           if (!entry.isIntersecting) continue;
           const p = Number(entry.target.dataset.slotPage || 0);
-          if (p) renderPage(p);
+          if (p) renderDocPage(p);
         }
       }, { root: wrap, rootMargin: '900px 0px', threshold: 0 });
       for (const s of slots.values()) docViewerObserver.observe(s.slot);
@@ -569,11 +569,11 @@ async function renderSharedDocWithPdfJs(file, pageNum, seq) {
 
     // Fenêtre initiale : la page visée d'abord (elle s'affiche en haut
     // du cadre), puis ses voisines immédiates en tâche de fond.
-    await renderPage(targetPage);
+    await renderDocPage(targetPage);
     if (seq !== docLoadSeq) return true;
     if (targetPage > 1) scrollToTargetLabel();
     for (const p of [targetPage - 2, targetPage - 1, targetPage + 1, targetPage + 2, targetPage + 3]) {
-      if (p >= 1 && p <= totalPages) renderPage(p);
+      if (p >= 1 && p <= totalPages) renderDocPage(p);
     }
     return true;
   } catch (err) {

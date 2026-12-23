@@ -12,7 +12,7 @@
   <title>MON ESPACE PRO</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%231d140e'/%3E%3Cg fill='none' stroke='%23f0be95' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='4' y='3' width='16' height='14' rx='3'/%3E%3Cpath d='M4 11h16M8 17l-2 4m10-4 2 4M8.5 14h.01M15.5 14h.01'/%3E%3C/g%3E%3C/svg%3E">
   <link rel="apple-touch-icon" href="img/apple-touch-icon.png">
-  <link rel="stylesheet" href="css/style.css?v=20261223-2045">
+  <link rel="stylesheet" href="css/style.css?v=20261223-2100">
   <!-- Firebase -->
   <!-- §1.5 : SRI (integrity) sur les scripts CDN épinglés + §9.3 EmailJS épinglé en 4.4.1 -->
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js" integrity="sha384-AQ3POAMqIhwS81FrUH95ekxqBZHeP5tG2JfEL3+7GuTtfRLWnrRh32UxwzM+//A9" crossorigin="anonymous" defer></script>
@@ -22,17 +22,17 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" integrity="sha384-/1qUCSGwTur9vjf/z9lmu/eCUYbpOTgSjmpbMQZ1/CtX2v/WcAIKqRv+U1DUCG6e" crossorigin="anonymous" defer></script>
   <!-- Envoi d'e-mails direct (EmailJS) -->
   <script src="https://cdn.jsdelivr.net/npm/@emailjs/browser@4.4.1/dist/email.min.js" integrity="sha384-SALc35EccAf6RzGw4iNsyj7kTPr33K7RoGzYu+7heZhT8s0GZouafRiCg1qy44AS" crossorigin="anonymous" defer></script>
-  <script src="js/db.js?v=20261223-2045" defer></script>
-  <script src="js/cities-fr.js?v=20261223-2045" defer></script>
-  <script src="js/app.js?v=20261223-2045" defer></script>
-  <script src="js/app-section-accueil.js?v=20261223-2045" defer></script>
-  <script src="js/app-section-pointages.js?v=20261223-2045" defer></script>
-  <script src="js/app-section-salaires.js?v=20261223-2045" defer></script>
-  <script src="js/app-section-deplacements.js?v=20261223-2045" defer></script>
-  <script src="js/app-section-bibliotheque.js?v=20261223-2045" defer></script>
-  <script src="js/app-section-administratifs.js?v=20261223-2045" defer></script>
-  <script src="js/app-section-rapports.js?v=20261223-2045" defer></script>
-  <script src="js/app-section-parametres.js?v=20261223-2045" defer></script>
+  <script src="js/db.js?v=20261223-2100" defer></script>
+  <script src="js/cities-fr.js?v=20261223-2100" defer></script>
+  <script src="js/app.js?v=20261223-2100" defer></script>
+  <script src="js/app-section-accueil.js?v=20261223-2100" defer></script>
+  <script src="js/app-section-pointages.js?v=20261223-2100" defer></script>
+  <script src="js/app-section-salaires.js?v=20261223-2100" defer></script>
+  <script src="js/app-section-deplacements.js?v=20261223-2100" defer></script>
+  <script src="js/app-section-bibliotheque.js?v=20261223-2100" defer></script>
+  <script src="js/app-section-administratifs.js?v=20261223-2100" defer></script>
+  <script src="js/app-section-rapports.js?v=20261223-2100" defer></script>
+  <script src="js/app-section-parametres.js?v=20261223-2100" defer></script>
 </head>
 <body>
 
@@ -218,7 +218,7 @@
           </div>
 
           <!-- BLOC UNIFIÉ : PLANNING & AGENDA -->
-          <div id="homePlanningCard" class="card">
+          <div class="card">
             <div class="panel-head">
               <div>
                 <div class="hero-kicker">CALENDRIER</div>
@@ -298,7 +298,7 @@
               </div>
               <div id="calGrid" class="cal-grid"></div>
 
-              <div id="calSelectedBar" class="cal-selected-bar mt-12">
+              <div class="cal-selected-bar mt-12">
                 <div>
                   <small class="muted">Jour sélectionné</small>
                   <strong id="calSelectedLabel" style="display:block;text-transform:capitalize;">—</strong>
@@ -936,7 +936,7 @@
               <div class="mt-16">
                 <h3 style="margin-bottom:10px;">Signature du salarié</h3>
                 <div class="sig-grid">
-                  <div id="sigDrawBox" class="sig-box">
+                  <div class="sig-box">
                     <div class="sig-box-head">
                       <strong>Dessiner à l'écran</strong>
                       <span id="sigDrawBadge" class="tag peach hidden">Utilisée</span>
@@ -948,7 +948,7 @@
                     </div>
                   </div>
 
-                  <div id="sigUploadBox" class="sig-box">
+                  <div class="sig-box">
                     <div class="sig-box-head">
                       <strong>Importer une signature (PNG / JPG)</strong>
                     </div>
@@ -1271,15 +1271,29 @@
     <div style="max-width:420px;text-align:center;">
       <h2 style="margin:0 0 10px;">Le site n'a pas pu démarrer</h2>
       <p class="muted">Une bibliothèque nécessaire n'a pas pu être chargée (connexion réseau ou service temporairement indisponible). Tes données sont intactes.</p>
+      <p id="bootErrorDetail" class="muted"></p>
       <button type="button" class="primary" onclick="location.reload()">Réessayer</button>
     </div>
   </div>
   <script>
     window.addEventListener('load', function () {
       setTimeout(function () {
+        var el = document.getElementById('bootError');
+        if (!el) return;
         if (!window.__MEP_FIREBASE_OK) {
-          var el = document.getElementById('bootError');
-          if (el) el.classList.remove('hidden');
+          el.classList.remove('hidden');
+          return;
+        }
+        // Point 44 : même garde que dans js/app.js — un fichier section
+        // manquant affiche cet écran avec son nom, au lieu d'une casse
+        // silencieuse au premier usage de la page concernée.
+        if (typeof window.mepMissingSectionFiles === 'function') {
+          var missing = window.mepMissingSectionFiles();
+          if (missing.length) {
+            var detailEl = document.getElementById('bootErrorDetail');
+            if (detailEl) detailEl.textContent = 'Fichier manquant : ' + missing.join(', ') + '. Le site ne peut pas démarrer complètement — réessaie, et si le problème persiste, signale-le.';
+            el.classList.remove('hidden');
+          }
         }
       }, 1500);
     });

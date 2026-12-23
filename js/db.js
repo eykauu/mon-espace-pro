@@ -27,7 +27,7 @@ try {
   // §2.4 : persistance hors-ligne Firestore (cache local + file d'écriture).
   // Échec toléré (Safari privé, multi-onglets…) : l'app continue en ligne.
   try {
-    window.__MEP_PERSISTENCE = firestore
+    firestore
       .enablePersistence({ synchronizeTabs: true })
       .then(() => true)
       .catch((err) => {
@@ -39,7 +39,6 @@ try {
   }
 } catch (err) {
   console.error('Démarrage Firebase impossible :', err);
-  window.__MEP_BOOT_ERROR = err;
 }
 
 const DEFAULT_SETTINGS = {
@@ -56,6 +55,10 @@ const DEFAULT_SETTINGS = {
   savedSignatureDataUrl: ''
 };
 
+// CONTRAT (découpe) : currentUser est déclaré ici, dans db.js, mais il est
+// ASSIGNÉ depuis js/app.js (gestionnaire auth.onAuthStateChanged). Ne pas
+// supprimer ni renommer cette déclaration : sans elle, l'assignation dans
+// app.js lèverait une ReferenceError et l'authentification casserait.
 let currentUser = null;
 
 function requireCurrentUser() {
