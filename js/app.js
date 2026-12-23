@@ -6732,7 +6732,10 @@ function renderChapterHeadingExcerpt(doc, match, q, terms) {
     while ((m = tokenRe.exec(text)) && guard++ < 12) {
       const tok = m[1];
       if (tok === '[Page') break;
-      if (/^\d+(?:\.\d+)*\.?$/.test(tok)) break;
+      // Point 41 (audit Gemini v4 §2) : ne s'arrêter que sur un vrai
+      // numéro de section (7.6.1, 7.6.1., 8.) — plus sur un nombre isolé
+      // (« Balise 27 MHz » ne doit pas couper le titre avant 27).
+      if (/^\d+(?:\.\d+)+\.?$|^\d+\.$/.test(tok)) break;
       titleEnd = tokenRe.lastIndex;
       if (/[.!?…:;]$/.test(tok)) break;
       if (titleEnd - titleStart > 90) break;
@@ -8106,10 +8109,16 @@ function normalizedImportId(entry) {
 function sanitizeImportedSettings(raw) {
   const out = { ...DEFAULT_SETTINGS, ...(raw && typeof raw === 'object' ? raw : {}) };
   for (const k of ['rate', 'nightRate', 'gdRate', 'mealRate']) {
-    const n = Number(out[k]);
-    out[k] = Number.isFinite(n) && n >= 0 && n <= 1000000 ? n : DEFAULT_SETTINGS[k];
+    // Point 41 (audit Gemini v4 §1) : Number('') et Number(null) valent 0 —
+    // sans garde, un champ vide ou null d'un JSON modifié passait le test
+    // « >= 0 » et écrasait le taux par 0. Valeur présente exigée, et
+    // n > 0 pour rate (comme saveSettings).
+    const v = out[k];
+    const n = v !== '' && v != null ? Number(v) : NaN;
+    out[k] = Number.isFinite(n) && (k === 'rate' ? n > 0 : n >= 0) && n <= 1000000 ? n : DEFAULT_SETTINGS[k];
   }
-  const nc = Number(out.netCoef);
+  const ncRaw = out.netCoef;
+  const nc = ncRaw !== '' && ncRaw != null ? Number(ncRaw) : NaN;
   out.netCoef = Number.isFinite(nc) && nc > 0 && nc <= 1 ? nc : DEFAULT_SETTINGS.netCoef;
   return out;
 }

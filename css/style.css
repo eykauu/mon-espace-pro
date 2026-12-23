@@ -785,7 +785,13 @@ details.drawer-box[open] > summary.drawer-summary > span:first-child::before {
 .cat-jour { background: rgba(245, 198, 76, 0.18); color: #ffd778; }
 .cat-nuit { background: rgba(122, 152, 245, 0.22); color: #b7ccff; }
 .cat-repos { background: rgba(110, 200, 145, 0.18); color: #8fe3af; }
-.cat-conge { background: rgba(240, 190, 149, 0.22); color: #f7cfa9; }
+/* Point 39 (Maxime) — portée étendue à TOUS les écrans le 2026-12-23
+   (13 h 57 : « tu mets ça en bleu », le PC gardait le pêche) : le badge
+   « Congé payé » de l'agenda d'accueil reprend le bleu « Congé payé »
+   de la légende des Déplacements (statut cp : fond rgba(59,130,246,0.30),
+   accent #3b82f6), texte bleu clair lisible. La règle de base porte le
+   bleu ; l'ancienne surcharge du bloc 768 est supprimée (point 41). */
+.cat-conge { background: rgba(59, 130, 246, 0.30); color: #bcd7ff; }
 .cat-formation { background: rgba(188, 134, 245, 0.22); color: #dcb7ff; }
 .cat-perso { background: rgba(245, 126, 152, 0.20); color: #ffb4c5; }
 
@@ -1282,11 +1288,11 @@ details.drawer-box[open] > summary.drawer-summary > span:first-child::before {
 /* Point 34 (D12) : sur la semaine courante (fond blanc), le champ coût
    gardait son fond sombre d'origine — le € en #43536a y était illisible.
    Fond clair assorti à la rangée : le € redevient lisible. */
-.dep-week-row.dep-week-current .dep-cost-input { background: #e8edf3; border-color: #c3cedd; color: #172334; }
+.dep-week-row.dep-week-current .dep-cost-input { background: #e8edf3; border-color: #c3cedd; color: #172334; color-scheme: light; }
 /* Point 40 (§4.1) : même finition pour le menu déroulant de statut,
    juste à côté du champ coût — il gardait son fond sombre sur la
    rangée blanche, contrairement au champ coût corrigé au point 34. */
-.dep-week-row.dep-week-current .dep-status-select { background: #e8edf3; border-color: #c3cedd; color: #172334; }
+.dep-week-row.dep-week-current .dep-status-select { background: #e8edf3; border-color: #c3cedd; color: #172334; color-scheme: light; }
 
 .dep-dot-dep { background: var(--peach); }
 .dep-dot-cp { background: #3b82f6; }
@@ -1761,14 +1767,6 @@ footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: c
   .cal-grid.cal-week-grid .cal-num { width: auto; margin-right: 6px; font-size: 14px; gap: 6px; }
   .cal-grid.cal-week-grid .cal-badge { width: auto; font-size: 11.5px; padding: 4px 8px; }
 
-  /* Point 39 (Maxime) : dans l'agenda de l'accueil, le badge
-     « Congé payé » reprend le bleu « Congé payé » de la légende des
-     Déplacements (statut cp : fond rgba(59,130,246,0.30), accent
-     #3b82f6) au lieu du pêche d'origine, trop proche des badges
-     GD/Repas. Texte bleu clair lisible sur ce fond. iPhone
-     uniquement (bloc 768) : le PC garde le pêche. */
-  .cat-conge { background: rgba(59, 130, 246, 0.30); color: #bcd7ff; }
-
   .cal-selected-bar { padding: 12px 14px; gap: 10px; }
   .cal-selected-bar .actions, #calPointBtn { width: 100%; }
 
@@ -2169,10 +2167,10 @@ footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: c
      ont été supprimées ; margin: 10px 0 est rapatrié dans la règle
      3 colonnes ci-dessus, et les deux propriétés inertes de
      l'ancienne règle .gain27 (justify-content, align-items — sans
-     effet sous display:block) sont conservées dans la règle fusionnée
-     pour que les styles calculés restent strictement identiques. */
-  .details27 .gain27 { grid-column: auto; display: block; padding-top: 0; border-top: 0; justify-content: space-between; align-items: baseline; }
-
+     effet sous display:block) avaient été conservées dans une règle
+     fusionnée. Point 41 (audit Gemini v4 §3) : cette règle ne portait
+     plus que des valeurs par défaut du navigateur, elle est supprimée —
+     styles calculés vérifiés identiques avant/après à 390 et 1280 px. */
   /* Point 3 : lignes de détail de paie (cartes « Mes salaires mensuels ») —
      chaque ligne sur UNE ligne : libellé en nowrap (tronqué proprement si
      vraiment trop long) et montant toujours visible à droite. */
