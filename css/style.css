@@ -1577,6 +1577,12 @@ footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: c
   /* --- Cartes, titres & formulaires --- */
   .section-title { margin: 4px 0 14px; gap: 8px; }
   .section-title h2 { font-size: 22px; }
+  /* Point 20 (2026-12-23) : badge mois des Pointages sur la MEME ligne que
+     le titre, centré verticalement (avant : l'h2 prenait 314 px et le
+     badge passait en dessous, Δcentre Y = 36 px mesuré). */
+  #times .section-title { flex-wrap: nowrap; }
+  #times .section-title h2 { flex: 1 1 auto; min-width: 0; }
+  #times .section-title .tag { flex: 0 0 auto; }
   .card { padding: 16px 14px; border-radius: 18px; margin-bottom: 14px; }
   .result { padding: 13px 14px; border-radius: 14px; }
   .panel-head { gap: 8px; margin-bottom: 12px; }
@@ -1602,6 +1608,16 @@ footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: c
   }
   .pay-tabs.cols-2 { max-width: none; border-radius: var(--radius-pill); }
   .pay-tabs.cols-2 button { border-radius: var(--radius-pill); }
+  /* Point 21 (2026-12-23) : les 4 onglets Salaires (grille 2×2) séparés
+     par une croix fine pêche — trait vertical + trait horizontal portés
+     par les bordures des boutons, gap supprimé pour une croix continue,
+     coins externes arrondis pour suivre le cadre. Simple et épuré. */
+  #salary .pay-tabs { gap: 0; }
+  #salary .pay-tabs button { border-radius: 0; }
+  #salary .pay-tabs button:nth-child(1) { border-radius: 12px 0 0 0; border-right: 1px solid rgba(240, 190, 149, 0.38); border-bottom: 1px solid rgba(240, 190, 149, 0.38); }
+  #salary .pay-tabs button:nth-child(2) { border-radius: 0 12px 0 0; border-bottom: 1px solid rgba(240, 190, 149, 0.38); }
+  #salary .pay-tabs button:nth-child(3) { border-radius: 0 0 0 12px; border-right: 1px solid rgba(240, 190, 149, 0.38); }
+  #salary .pay-tabs button:nth-child(4) { border-radius: 0 0 12px 0; }
 
   /* --- Accueil --- */
   .newhero { padding: 20px 16px; border-radius: 18px; margin-bottom: 14px; }

@@ -1202,6 +1202,13 @@ window.goToPage = (pageId, options = {}) => {
     window.retryFrenchCitiesLoad();
   }
   renderPage(pageId);
+  // Point 19 : en création, relancer la recherche du N° chantier à
+  // chaque arrivée sur la page Pointages — la tentative unique de
+  // l'init pouvait n'avoir rien donné (planning publié ensuite,
+  // lecture PDF différée…). En édition, editPointageInForm s'en charge.
+  if (pageId === 'times' && !editingTimeId) {
+    autofillSiteCodeFromPlanningIfNeeded(false);
+  }
 };
 
 document.querySelectorAll('#nav button').forEach((b) => b.addEventListener('click', () => goToPage(b.dataset.page)));
@@ -2615,7 +2622,12 @@ async function autofillSiteCodeFromPlanningIfNeeded(force = false) {
   const codeInput = $('tSiteCode');
   const dateVal = $('tDate')?.value;
   if (!codeInput || !dateVal) return;
-  if (editingTimeId && !force) return;
+  if (editingTimeId && !force) {
+    // Point 19 (2026-12-23) : en édition, la recherche planning reste
+    // autorisée UNIQUEMENT pour combler un champ vide et non saisi à la
+    // main — un code chantier enregistré ou tapé n'est jamais écrasé.
+    if (codeInput.value.trim() || codeInput.dataset.manualEdited) return;
+  }
 
   const curType = $('tType')?.value || '';
   if (curType === 'Congé payé' || curType === 'Congé sans solde' || curType === 'Congé') {
@@ -3424,6 +3436,10 @@ window.editPointageInForm = (id) => {
   }
 
   syncPointage();
+  // Point 19 : si le pointage n'a aucun code chantier enregistré, on
+  // tente le pré-remplissage depuis le planning PDF de la semaine de
+  // sa date (la garde de la fonction protège tout code présent/manuel).
+  autofillSiteCodeFromPlanningIfNeeded(false);
   $('timeForm').scrollIntoView({ behavior: 'smooth', block: 'start' });
 };
 
