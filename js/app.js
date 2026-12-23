@@ -5952,6 +5952,34 @@ function closeDocViewer() {
 on('closeDocViewerBtn', 'click', closeDocViewer);
 on('openPdfTabBtn', 'click', () => { if (currentPdfPageUrl) window.open(currentPdfPageUrl, '_blank'); });
 
+// Point 30 : un extrait qui contient des lignes de sommaire (titre +
+// pointillés + numéro de page imprimé) est reformaté en entrées propres :
+// le titre à gauche, le numéro toujours en fin de ligne, aligné à droite
+// dans une colonne commune à toutes les entrées de l'extrait. Les suites
+// de pointillés brutes disparaissent (remplacées par le filet pointillé
+// souple des règles .toc-*), ce qui supprime à la racine les débordements
+// du point 28 sur ce type d'extrait. Renvoie null si l'extrait ne contient
+// aucune ligne de sommaire reconnue (affichage habituel inchangé).
+function renderSommaireExcerpt(rawText, terms) {
+  const leaderRe = /(?:\.\s*){3,}\s*(\d{1,3})\b/g;
+  const cleanFragment = (s) => s.replace(/\s+/g, ' ').trim()
+    .replace(/^\[Page \d+\]\s*/, '')
+    .replace(/^\d{1,3}\s+(?=\d+(?:\.\d+)*\.?\s)/, '');
+  const entries = [];
+  let last = 0, m;
+  while ((m = leaderRe.exec(rawText)) !== null) {
+    entries.push({ title: cleanFragment(rawText.slice(last, m.index)), page: m[1] });
+    last = m.index + m[0].length;
+  }
+  const rows = entries.filter((e) => e.title).map((e) => `
+    <span class="toc-row"><span class="toc-title">${highlightExcerpt(e.title, terms)}</span><span class="toc-dots" aria-hidden="true"></span><span class="toc-page">${esc(e.page)}</span></span>`);
+  if (!rows.length) return null;
+  // Queue éventuelle : début de l'entrée suivante, coupée avant ses
+  // pointillés — affichée telle quelle, sans la suite de points.
+  const tail = cleanFragment(rawText.slice(last).replace(/(?:\.\s*){3,}[\s\S]*$/, ''));
+  if (tail && /[a-zà-ÿ]/i.test(tail)) rows.push(`<span class="toc-tail">${highlightExcerpt(tail, terms)}</span>`);
+  return rows.join('');
+}
 function getPageNumber(text, idx) {
   const m = (text || '').slice(0, Math.max(0, idx)).match(/\[Page (\d+)\]/g);
   return m ? Number(m[m.length - 1].match(/\d+/)[0]) : 1;
@@ -6159,8 +6187,11 @@ function searchDocs() {
         let excerptHtml = '';
         if (match.inText && doc.text) {
           const start = Math.max(0, match.index - 80), end = Math.min(doc.text.length, match.index + 220);
-          const excerpt = highlightExcerpt(doc.text.slice(start, end), terms);
-          excerptHtml = `<p style="margin:8px 0 0;font-size:14px;"><strong style="color:var(--peach);">[Page ${match.page}]</strong> …${excerpt}…</p>`;
+          const rawExcerpt = doc.text.slice(start, end);
+          const tocHtml = renderSommaireExcerpt(rawExcerpt, terms);
+          excerptHtml = tocHtml
+            ? `<div style="margin:8px 0 0;font-size:14px;"><strong style="color:var(--peach);">[Page ${match.page}]</strong>${tocHtml}</div>`
+            : `<p style="margin:8px 0 0;font-size:14px;"><strong style="color:var(--peach);">[Page ${match.page}]</strong> …${highlightExcerpt(rawExcerpt, terms)}…</p>`;
         } else if (doc.keys) {
           excerptHtml = `<p class="muted" style="margin:6px 0 0;font-size:13.5px;">Mots-clés : ${esc(doc.keys)}</p>`;
         }

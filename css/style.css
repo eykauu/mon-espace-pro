@@ -1350,6 +1350,16 @@ th { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spa
    Scopé à #docResults ; overflow-wrap:anywhere n'agit que sur les lignes
    qui déborderaient, les extraits normaux sont inchangés. */
 #docResults .result p { overflow-wrap: anywhere; }
+
+/* Point 30 : entrées de sommaire reformatées dans les extraits de
+   recherche — titre à gauche, numéro de page imprimé en fin de ligne,
+   aligné à droite dans une colonne commune ; le filet pointillé souple
+   remplace les suites de points brutes et ne peut pas déborder. */
+#docResults .toc-row { display: flex; align-items: baseline; gap: 8px; margin-top: 4px; }
+#docResults .toc-title { min-width: 0; overflow-wrap: anywhere; }
+#docResults .toc-dots { flex: 1 1 auto; min-width: 16px; border-bottom: 2px dotted rgba(240, 190, 149, 0.35); }
+#docResults .toc-page { flex: 0 0 auto; font-weight: 700; }
+#docResults .toc-tail { display: block; margin-top: 4px; overflow-wrap: anywhere; }
 footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: center; }
 
 /* --- RESPONSIVE --- */
