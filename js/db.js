@@ -266,6 +266,18 @@ async function saveSettingsToStorage(newSettings) {
   await userSettingsRef().set(newSettings, { merge: true });
 }
 
+// Point 34 (A4) : réinitialiser une période du compteur annuel exige un
+// FieldValue.delete() explicite — avec le merge profond de
+// saveSettingsToStorage, fusionner {} dans annualPeriods.<année> ne
+// supprime ni base, ni date, ni source : l'ancien cumul revenait au
+// rechargement suivant.
+async function deleteAnnualPeriodFromCloud(year) {
+  await userSettingsRef().set(
+    { annualPeriods: { [String(year)]: firebase.firestore.FieldValue.delete() } },
+    { merge: true }
+  );
+}
+
 function annualPeriodYearForDate(isoDateStr) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(isoDateStr || ''))) return null;
   const y = Number(isoDateStr.slice(0, 4));
@@ -741,6 +753,27 @@ async function deletePrivateCloudFile(itemId) {
   const meta = await getPrivateFileMeta(itemId).catch(() => null);
   const colls = new Set(['chunks']);
   if (meta?.chunkColl) colls.add(meta.chunkColl);
+  // Point 34 (D9) : si la collection versionnée réellement utilisée est
+  // inconnue (métadonnées illisibles ou anciennes, sans chunkColl), on
+  // sonde chunks_v1, chunks_v2, … — les versions sont contiguës par
+  // construction (chaque envoi incrémente d'une unité) — et on purge
+  // aussi celles qui contiennent encore des blocs, pour ne pas laisser
+  // de chunks orphelins dans Firestore. Arrêt après 2 versions vides
+  // au-delà de la plus haute version connue ou trouvée (plafond 60).
+  let highest = Number(meta?.version) || 0;
+  let emptyBeyond = 0;
+  for (let v = 1; v <= 60 && emptyBeyond < 2; v++) {
+    const name = `chunks_v${v}`;
+    if (colls.has(name)) { highest = Math.max(highest, v); continue; }
+    const probe = await docRef.collection(name).limit(1).get().catch(() => null);
+    if (probe && !probe.empty) {
+      colls.add(name);
+      highest = v;
+      emptyBeyond = 0;
+    } else if (v > highest) {
+      emptyBeyond++;
+    }
+  }
   for (const coll of colls) {
     await deleteChunkCollection(docRef, coll);
   }
@@ -794,14 +827,30 @@ async function migrateLocalPrivateFilesToCloud(validItemIds = null) {
 
   let scan = listLocalFileIndexEntries();
   let legacyFiles = null;
-  if (!scan.length) {
-    // Ancienne version : aucun index léger — une seule passe complète pour
-    // le reconstruire (les passes suivantes passeront par l'index).
+  // Point 34 (A3) : l'index léger ne doit plus court-circuiter le balayage
+  // complet. Avant, un index non vide — ne serait-ce qu'avec un seul
+  // fichier partagé shared_* — empêchait tout recours à listLocalFiles(),
+  // et les anciens fichiers privés enregistrés avant l'index (donc absents
+  // de l'index) n'étaient jamais vus, donc jamais migrés. On compare
+  // désormais les clés réellement présentes en IndexedDB (getAllKeys,
+  // sans charger les Blob) à celles de l'index, et on complète le scan
+  // avec les fichiers manquants.
+  let idbKeys = [];
+  try { idbKeys = await listLocalFileKeys(); } catch (err) { idbKeys = []; }
+  const indexKeys = new Set(scan.map((e) => String(e?.key || '')));
+  const missingKeys = idbKeys.filter((k) => k && !indexKeys.has(k));
+  if (!scan.length || missingKeys.length) {
     legacyFiles = await listLocalFiles();
-    scan = legacyFiles.map((e) => ({
-      key: String(e?.id || ''),
-      meta: { name: e?.file?.name || e?.name || '', size: e?.file?.size || 0, hash: e?.hash || null }
-    }));
+    const known = new Set(indexKeys);
+    for (const e of legacyFiles) {
+      const k = String(e?.id || '');
+      if (!k || known.has(k)) continue;
+      known.add(k);
+      scan.push({
+        key: k,
+        meta: { name: e?.file?.name || e?.name || '', size: e?.file?.size || 0, hash: e?.hash || null }
+      });
+    }
   }
 
   let uploaded = 0;
@@ -948,6 +997,19 @@ function unindexLocalFile(storageKey) {
 }
 function listLocalFileIndexEntries() {
   return Object.entries(readLocalFileIndex()).map(([key, meta]) => ({ key, meta }));
+}
+
+// Point 34 (A3) : liste des seules clés présentes en IndexedDB (getAllKeys,
+// sans charger les Blob) — permet de repérer les fichiers absents de
+// l'index léger, par exemple ceux enregistrés avant son existence.
+async function listLocalFileKeys() {
+  const db = await openLocalPdfDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(PDF_STORE, 'readonly');
+    const req = tx.objectStore(PDF_STORE).getAllKeys();
+    req.onsuccess = () => resolve((req.result || []).map(String));
+    req.onerror = () => reject(req.error);
+  });
 }
 
 // §4.2 : on stocke le Blob + nom/type/taille/empreinte EXPLICITES plutôt

@@ -115,23 +115,64 @@ function settingOrDefault(key) {
 }
 
 // §1.4 : assainissement du HTML de l'éditeur de rapport avant stockage et
-// avant impression — liste blanche de balises, aucun attribut, aucun script.
-const REPORT_ALLOWED_TAGS = new Set(['H2', 'H3', 'P', 'UL', 'OL', 'LI', 'B', 'I', 'U', 'BR', 'STRONG', 'EM']);
+// avant impression — liste blanche de balises, aucun script.
+// Point 34 (B5) : l'éditeur riche produit sa mise en forme via
+// styleWithCSS (spans stylés pour la couleur, le surlignage, le barré ;
+// alignements en style="") — l'ancien filtre déroulait tout, et le PDF
+// imprimé perdait couleurs, surlignage, barré et alignements. On conserve
+// désormais un attribut style FILTRÉ (liste blanche stricte de propriétés
+// et de valeurs ci-dessous) ; tout le reste — autres attributs, balises
+// actives, url(), expression() — reste neutralisé.
+const REPORT_ALLOWED_TAGS = new Set(['H2', 'H3', 'P', 'UL', 'OL', 'LI', 'B', 'I', 'U', 'BR', 'STRONG', 'EM', 'SPAN', 'S', 'STRIKE', 'DIV']);
+const REPORT_DROP_TAGS = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'FORM', 'INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'LINK', 'META', 'TITLE', 'NOSCRIPT', 'SVG', 'MATH', 'VIDEO', 'AUDIO', 'SOURCE', 'IMG']);
+const REPORT_COLOR_VALUE = /^(?:#[0-9a-f]{3,8}|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*(?:,\s*(?:0|1|0?\.\d+)\s*)?\)|hsla?\(\s*\d{1,3}(?:\.\d+)?\s*,\s*\d{1,3}%\s*,\s*\d{1,3}%\s*(?:,\s*(?:0|1|0?\.\d+)\s*)?\)|[a-z]{3,20})$/;
+function sanitizeReportStyle(styleText) {
+  const kept = [];
+  for (const decl of String(styleText || '').split(';')) {
+    const idx = decl.indexOf(':');
+    if (idx < 0) continue;
+    const prop = decl.slice(0, idx).trim().toLowerCase();
+    const value = decl.slice(idx + 1).trim().toLowerCase();
+    if (!value || /url\s*\(|expression\s*\(|javascript:|[<>{}\\]/.test(value)) continue;
+    if ((prop === 'color' || prop === 'background-color') && REPORT_COLOR_VALUE.test(value)) {
+      kept.push(`${prop}: ${value}`);
+    } else if (prop === 'text-align' && /^(?:left|right|center|justify|start|end)$/.test(value)) {
+      kept.push(`${prop}: ${value}`);
+    } else if ((prop === 'text-decoration' || prop === 'text-decoration-line') && /^(?:none|underline|line-through|underline line-through|line-through underline)$/.test(value)) {
+      kept.push(`text-decoration: ${value}`);
+    } else if (prop === 'font-weight' && /^(?:normal|bold|bolder|lighter|[1-9]00)$/.test(value)) {
+      kept.push(`${prop}: ${value}`);
+    } else if (prop === 'font-style' && /^(?:normal|italic|oblique)$/.test(value)) {
+      kept.push(`${prop}: ${value}`);
+    }
+  }
+  return kept.join('; ');
+}
 function sanitizeReportHtml(html) {
   const tpl = document.createElement('template');
   tpl.innerHTML = String(html || '');
   const walk = (node) => {
-    for (const child of [...node.childNodes]) {
+    let child = node.firstChild;
+    while (child) {
+      const next = child.nextSibling;
       if (child.nodeType === Node.ELEMENT_NODE) {
-        if (!REPORT_ALLOWED_TAGS.has(child.tagName)) {
+        if (REPORT_DROP_TAGS.has(child.tagName)) {
+          // Balise active : supprimée AVEC son contenu (un <script>
+          // glissé dans une balise déroulée ne doit pas survivre).
+          child.remove();
+        } else if (!REPORT_ALLOWED_TAGS.has(child.tagName)) {
+          walk(child);
           child.replaceWith(...child.childNodes);
         } else {
+          const safeStyle = child.getAttribute('style') ? sanitizeReportStyle(child.getAttribute('style')) : '';
           for (const attr of [...child.attributes]) child.removeAttribute(attr.name);
+          if (safeStyle) child.setAttribute('style', safeStyle);
           walk(child);
         }
       } else if (child.nodeType !== Node.TEXT_NODE) {
         child.remove();
       }
+      child = next;
     }
   };
   walk(tpl.content);
@@ -724,6 +765,10 @@ function clearSessionState() {
   sigSource = 'draw';
   draft30 = [];
   planSiteCache.clear();
+  // Point 34 (D14) : le cache d'analyses de bulletins appartient à la
+  // session du compte — il ne doit pas survivre à un changement de compte
+  // sur le même appareil.
+  payslipParseCache.clear();
   openArchiveFolders.clear();
   setTimeEditMode(false);
   if ($('tSiteCode')) {
@@ -1193,9 +1238,13 @@ window.goToPage = (pageId, options = {}) => {
     activeNavBtn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
   }
   window.scrollTo({ top: 0, behavior: options.scroll === false ? 'auto' : 'smooth' });
-  // §11.3 : état d'onglet exposé aux lecteurs d'écran.
+  // §11.3 + point 34 (D13) : les boutons de #nav ne sont pas des onglets
+  // ARIA (pas de role="tab") — aria-selected y était inopérant ; la bonne
+  // propriété pour la page courante est aria-current="page".
   document.querySelectorAll('#nav button').forEach((btn) => {
-    btn.setAttribute('aria-selected', btn.dataset.page === pageId ? 'true' : 'false');
+    if (btn.dataset.page === pageId) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
+    btn.removeAttribute('aria-selected');
   });
   // §13.1 : réessayer le chargement des communes à l'ouverture du planning.
   if (pageId === 'home' && typeof window.retryFrenchCitiesLoad === 'function') {
@@ -1252,6 +1301,37 @@ function renderAll(skipCmp = false) {
 function findTimeByDate(dateStr, excludeId = null) {
   if (!dateStr) return null;
   return items.find((v) => v.kind === 'time' && v.date === dateStr && v.id !== excludeId) || null;
+}
+
+// Point 34 (A1) : un document peut être « déplacé » — son id vaut
+// time_<ancienne date> alors que son champ date a changé (résidu
+// d'anciennes versions, ou appareil pas encore synchronisé). Écrire sous
+// l'id déterministe d'une date sans vérifier écraserait ce document en
+// silence : on reloge d'abord l'occupant déplacé sous l'id de SA date
+// (récursif borné, en cas de chaîne de déplacements).
+async function relocateDisplacedTimeEntry(occupant, depth = 0) {
+  if (!occupant || depth > 5) return;
+  const targetId = `time_${occupant.date}`;
+  if (!occupant.date || occupant.id === targetId) return;
+  const next = items.find((v) => v.kind === 'time' && v.id === targetId && v.id !== occupant.id);
+  if (next) await relocateDisplacedTimeEntry(next, depth + 1);
+  const data = { ...occupant };
+  delete data.id;
+  await updateItem(targetId, data);
+  await deleteItem(occupant.id);
+  const idx = items.findIndex((v) => v.id === occupant.id);
+  if (idx >= 0) items[idx] = { ...occupant, id: targetId };
+}
+
+// Rend l'id déterministe time_<date> sûr à écrire : reloge un éventuel
+// occupant déplacé, puis renvoie l'id à utiliser.
+async function freeDeterministicTimeId(dateStr, exceptId = null) {
+  const targetId = `time_${dateStr}`;
+  const occupant = items.find((v) => v.kind === 'time' && v.id === targetId && v.id !== exceptId);
+  if (occupant && occupant.date !== dateStr) {
+    await relocateDisplacedTimeEntry(occupant);
+  }
+  return targetId;
 }
 
 function isPaidLeaveEntry(x) {
@@ -1525,6 +1605,12 @@ on('annualForm', 'submit', async (e) => {
       [y]: b === '' ? {} : { base: Number(b), date: d, source: 'manual', updatedAt: new Date().toISOString() }
     };
     await saveSettingsToStorage(settings);
+    if (b === '') {
+      // Point 34 (A4) : le merge profond ne supprime rien — sans ce
+      // FieldValue.delete(), l'ancien cumul de la période revenait au
+      // rechargement suivant malgré la réinitialisation.
+      await deleteAnnualPeriodFromCloud(y);
+    }
     renderAnnual();
     alert('Compteur annuel enregistré.');
   } catch (err) {
@@ -3054,6 +3140,7 @@ window.fillClassicWeek = async () => {
       const site = String(planMatch?.label || planMatch?.city || '').trim();
 
       entries.push({
+        id: `time_${date}`,
         kind: 'time',
         date,
         type: 'Jour',
@@ -3085,7 +3172,11 @@ window.fillClassicWeek = async () => {
 
     if (!entries.length) return;
 
-    await importItemsBatch(entries, false);
+    // Point 34 (A1) : ids déterministes par date (preserveIds), comme la
+    // création unitaire — avant, des ids aléatoires pouvaient créer des
+    // doublons en multi-appareils.
+    for (const entry of entries) await freeDeterministicTimeId(entry.date);
+    await importItemsBatch(entries, true);
     await refreshItemsKind('time');
     resetTimeForm();
     await autofillSiteCodeFromPlanningIfNeeded(true);
@@ -3309,12 +3400,31 @@ Enregistrer quand même ?`)) return;
     }
     const wasEditing = Boolean(editingTimeId);
     if (editingTimeId) {
-      await updateItem(editingTimeId, payload);
+      const targetId = `time_${targetDate}`;
+      if (targetId !== editingTimeId) {
+        // Point 34 (A1) : la date a changé (ou ancien id aléatoire) — le
+        // pointage MIGRE vers l'id déterministe de sa nouvelle date.
+        // Avant, le document gardait l'ancien id avec la nouvelle date,
+        // et recréer un pointage à l'ancienne date l'écrasait en silence.
+        await freeDeterministicTimeId(targetDate, editingTimeId);
+        // Données complètes : le payload du formulaire ne porte pas tout
+        // (rapport journalier report29, lien CIBTP, date de création…) —
+        // on fusionne avec l'entrée existante pour ne rien perdre dans
+        // la migration d'identifiant.
+        const fullData = { ...(prevEntry || {}), ...payload };
+        delete fullData.id;
+        await updateItem(targetId, fullData);
+        await deleteItem(editingTimeId);
+      } else {
+        await updateItem(editingTimeId, payload);
+      }
       editingTimeId = null;
     } else {
       // §6.3 : identifiant déterministe par date — un même jour pointé sur
       // deux appareils donne UN document, pas deux pointages doublés.
-      await updateItem(`time_${targetDate}`, payload);
+      // Point 34 (A1) : on reloge d'abord un éventuel occupant déplacé.
+      const targetId = await freeDeterministicTimeId(targetDate);
+      await updateItem(targetId, payload);
     }
     await refreshItemsKind('time');
     resetTimeForm();
@@ -3669,7 +3779,7 @@ function renderSalary() {
       <span><span class="v15-pair">Brut : <b>${money(p.gross)}</b> · Net employeur estimé : <b>${money(p.gross * netCoef())}</b></span><span class="v15-sep"> · </span><span class="v15-ind">Indemnités : <b style="color:var(--peach);">${money(p.gdTotal)}</b></span></span>
       <b style="color:var(--peach);font-size:16px;">Total employeur estimé : ${money(p.gross * netCoef() + p.gdTotal)}</b>
     </div>
-    <p class="muted" style="margin:6px 0 0;font-size:13px;">Estimation à 75 % du brut (hors trajets et versements CIBTP).</p>
+    <p class="muted" style="margin:6px 0 0;font-size:13px;">Estimation à ${Math.round(netCoef() * 100)} % du brut (hors trajets et versements CIBTP).</p>
   `;
 }
 
@@ -3810,6 +3920,10 @@ Ce bulletin indique ${hoursLabel(parsed.cumHours)} au ${formatDateSlash(parsed.c
     }
 
     await refreshItemsKind('payslip');
+    // Point 34 (B6) : les dep_month supprimés ci-dessus doivent aussi
+    // disparaître de la mémoire — sinon l'ancien salaire manuel reste
+    // affiché dans Déplacements jusqu'au rechargement de la page.
+    await refreshItemsKind('dep_month');
     e.target.reset();
     setVal('payMonth', isoDate().slice(0, 7));
     renderAll();
@@ -4561,6 +4675,7 @@ async function syncLinkedPaidLeaveEntries(leaveId, start, end, expanded) {
     occupiedDates.add(d.date);
 
     newEntries.push({
+      id: `time_${d.date}`,
       kind: 'time',
       cibtpId: leaveId,
       date: d.date,
@@ -4584,7 +4699,11 @@ async function syncLinkedPaidLeaveEntries(leaveId, start, end, expanded) {
   }
 
   if (newEntries.length) {
-    await importItemsBatch(newEntries);
+    // Point 34 (A1) : ids déterministes par date (preserveIds), comme la
+    // création unitaire — avant, des ids aléatoires pouvaient créer des
+    // doublons en multi-appareils.
+    for (const entry of newEntries) await freeDeterministicTimeId(entry.date);
+    await importItemsBatch(newEntries, true);
   }
   return skippedDates;
 }
@@ -4815,12 +4934,21 @@ function renderCibtp() {
       const dedH = x.deductedHours != null ? Number(x.deductedHours) : exp.reduce((n, d) => n + d.hours, 0);
       const linkedCount = items.filter((t) => t.kind === 'time' && t.cibtpId === x.id).length;
       const inExDays = countCibtpDaysInExercise(x, exStart, exEnd);
-      const splitNote = inExDays !== Number(x.days || 0) ? ` (dont ${inExDays} j sur cet exercice)` : '';
+      // Point 34 (D10) : l'affichage suit le recalcul (§5.6), pas le champ
+      // saisi — le total affiché est le nombre de jours ouvrables
+      // recalculé depuis les dates (cohérent avec les totaux
+      // d'exercice), et la mention « dont X j sur cet exercice »
+      // n'apparaît que si le congé chevauche réellement la frontière
+      // du 1er mai (avant, le moindre écart avec le champ `days`
+      // l'affichait, même sans aucun chevauchement).
+      const totalDays = exp.length;
+      const straddlesExercise = String(x.start || '') < exStart || String(x.end || '') > exEnd;
+      const splitNote = straddlesExercise && inExDays !== totalDays ? ` (dont ${inExDays} j sur cet exercice)` : '';
       return `
         <div class="result" style="margin:6px 0;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
             <div>
-              <b>${esc(formatDateSlash(x.start))} → ${esc(formatDateSlash(x.end))}</b> · <b style="color:var(--peach);">${x.days} j ouvrables${esc(splitNote)}</b>
+              <b>${esc(formatDateSlash(x.start))} → ${esc(formatDateSlash(x.end))}</b> · <b style="color:var(--peach);">${totalDays} j ouvrables${esc(splitNote)}</b>
               <br><small class="muted">Retenue employeur : −${hoursLabel(dedH)}${linkedCount ? ` · ${linkedCount} pointage(s) liés` : ''}</small>
             </div>
             <div class="actions">
@@ -5797,21 +5925,45 @@ window.openSharedDocAtPage = async (docId, pageNum = 1) => {
   }
 };
 
-// Point 22 : rendu PDF.js en canvas de la visionneuse de documents.
-// Les pages sont rendues une à une, dans l'ordre (rendu progressif) ; dès
-// que la page demandée est rendue, le conteneur défile jusqu'à elle, sans
-// attendre les pages suivantes. Chaque canvas est identifiable
-// (id docPage-N + data-page) et précédé d'un petit libellé de page.
-// Retourne true si l'affichage canvas a pris en charge le document, false
-// pour laisser l'appelant retomber sur l'iframe historique.
-// Arrêt propre : closeDocViewer() et toute nouvelle ouverture incrémentent
-// docLoadSeq, ce qui interrompt la boucle au prochain contrôle et déclenche
-// le pdf.destroy() du finally.
+// Point 22 : rendu PDF.js en canvas de la visionneuse de documents —
+// les lecteurs natifs ignorant le fragment #page=N, on affiche le PDF
+// avec le moteur de l'appli et on défile jusqu'à la page demandée.
+// Chaque page est précédée d'un libellé « Page N / M » et son canvas
+// porte l'id docPage-N. Retourne true si l'affichage canvas a pris en
+// charge le document, false pour laisser l'appelant retomber sur
+// l'iframe historique.
+// Point 34 (C7) : rendu FENÊTRÉ — l'ossature (libellés + emplacements
+// réservés aux hauteurs exactes) est posée pour toutes les pages dès
+// l'ouverture, mais seuls les canvas proches de la page visée sont
+// rendus tout de suite ; les autres le sont à l'approche du défilement,
+// et leur nombre simultané est borné (mémoire canvas de Safari iOS).
+// Arrêt propre : closeDocViewer() et toute nouvelle ouverture
+// incrémentent docLoadSeq et libèrent le rendu via
+// teardownDocViewerRender().
+let docViewerPdf = null;
+let docViewerObserver = null;
+function teardownDocViewerRender() {
+  if (docViewerObserver) {
+    docViewerObserver.disconnect();
+    docViewerObserver = null;
+  }
+  if (docViewerPdf) {
+    const pdf = docViewerPdf;
+    docViewerPdf = null;
+    pdf.destroy().catch(() => {});
+  }
+}
+
 async function renderSharedDocWithPdfJs(file, pageNum, seq) {
+  teardownDocViewerRender();
   let pdf = null;
   try {
     pdf = await loadPdfDocument(file);
-    if (seq !== docLoadSeq) return true;
+    if (seq !== docLoadSeq) {
+      await pdf.destroy().catch(() => {});
+      return true;
+    }
+    docViewerPdf = pdf;
     const totalPages = pdf.numPages;
     const targetPage = Math.min(Math.max(1, Number(pageNum) || 1), totalPages);
 
@@ -5833,43 +5985,115 @@ async function renderSharedDocWithPdfJs(file, pageNum, seq) {
     // Même plafond mémoire que la visionneuse de plannings (§8.3).
     const scaleFactor = Math.min(totalPages > 4 ? 1.5 : 2, Math.max(1.25, (window.devicePixelRatio || 1) * 1.25));
 
+    // Ossature complète d'emblée : pour CHAQUE page, un libellé et un
+    // emplacement réservé à la hauteur exacte de la page affichée. Le
+    // défilement et les ancres « Page N / M » sont donc corrects dès
+    // l'ouverture, sans rendre toutes les pages en canvas.
+    const slots = new Map();
     for (let p = 1; p <= totalPages; p++) {
       const page = await pdf.getPage(p);
       if (seq !== docLoadSeq) return true;
       const baseViewport = page.getViewport({ scale: 1 });
       const fitScale = (containerWidth / baseViewport.width) * scaleFactor;
-      const viewport = page.getViewport({ scale: fitScale });
-
-      const canvas = document.createElement('canvas');
-      canvas.className = 'plan-page-canvas';
-      canvas.id = `docPage-${p}`;
-      canvas.dataset.page = String(p);
-      canvas.width = Math.round(viewport.width);
-      canvas.height = Math.round(viewport.height);
-      const ctx = canvas.getContext('2d', { alpha: false });
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      await page.render({ canvasContext: ctx, viewport, intent: 'display' }).promise;
-      if (seq !== docLoadSeq) return true;
-
       const label = document.createElement('div');
       label.className = 'doc-page-label';
       label.textContent = `Page ${p} / ${totalPages}`;
+      const slot = document.createElement('div');
+      slot.className = 'doc-page-slot';
+      slot.dataset.slotPage = String(p);
+      slot.style.height = `${Math.max(40, Math.round(containerWidth * (baseViewport.height / baseViewport.width)))}px`;
       wrap.appendChild(label);
-      wrap.appendChild(canvas);
+      wrap.appendChild(slot);
+      slots.set(p, { page, fitScale, slot, canvas: null });
       if (p === targetPage) targetLabelEl = label;
-
-      if (p === targetPage && targetPage > 1) scrollToTargetLabel();
     }
-    // Ré-alignement final : le rendu progressif des pages suivantes a pu
-    // décaler légèrement le conteneur (ancrage de défilement du navigateur).
     if (targetPage > 1) scrollToTargetLabel();
+
+    // Rendu fenêtré : le nombre de canvas vivants est borné — au-delà,
+    // les pages les plus éloignées de la dernière page rendue sont
+    // dé-rendues (leur emplacement garde sa hauteur, le défilement ne
+    // bouge pas).
+    const MAX_LIVE_CANVAS = 12;
+    const renderedPages = new Set();
+    const renderingPages = new Set();
+    const unrenderPage = (p) => {
+      const s = slots.get(p);
+      if (!s || !s.canvas) return;
+      s.canvas.width = 0;
+      s.canvas.height = 0;
+      s.canvas.remove();
+      s.canvas = null;
+      renderedPages.delete(p);
+    };
+    const evictFarPages = (around) => {
+      while (renderedPages.size > MAX_LIVE_CANVAS) {
+        let farthest = null;
+        let farDist = -1;
+        for (const p of renderedPages) {
+          if (Math.abs(p - around) <= 1) continue;
+          const d = Math.abs(p - around);
+          if (d > farDist) { farDist = d; farthest = p; }
+        }
+        if (farthest == null) break;
+        unrenderPage(farthest);
+      }
+    };
+    const renderPage = async (p) => {
+      const s = slots.get(p);
+      if (!s || s.canvas || renderingPages.has(p) || seq !== docLoadSeq) return;
+      renderingPages.add(p);
+      try {
+        const viewport = s.page.getViewport({ scale: s.fitScale });
+        const canvas = document.createElement('canvas');
+        canvas.className = 'plan-page-canvas';
+        canvas.id = `docPage-${p}`;
+        canvas.dataset.page = String(p);
+        canvas.width = Math.round(viewport.width);
+        canvas.height = Math.round(viewport.height);
+        const ctx = canvas.getContext('2d', { alpha: false });
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        await s.page.render({ canvasContext: ctx, viewport, intent: 'display' }).promise;
+        if (seq !== docLoadSeq) {
+          canvas.width = 0;
+          canvas.height = 0;
+          return;
+        }
+        s.slot.replaceChildren(canvas);
+        s.canvas = canvas;
+        renderedPages.add(p);
+        evictFarPages(p);
+      } catch (err) {
+        console.warn(`Rendu de la page ${p} du document impossible :`, err);
+      } finally {
+        renderingPages.delete(p);
+      }
+    };
+
+    if ('IntersectionObserver' in window) {
+      docViewerObserver = new IntersectionObserver((entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const p = Number(entry.target.dataset.slotPage || 0);
+          if (p) renderPage(p);
+        }
+      }, { root: wrap, rootMargin: '900px 0px', threshold: 0 });
+      for (const s of slots.values()) docViewerObserver.observe(s.slot);
+    }
+
+    // Fenêtre initiale : la page visée d'abord (elle s'affiche en haut
+    // du cadre), puis ses voisines immédiates en tâche de fond.
+    await renderPage(targetPage);
+    if (seq !== docLoadSeq) return true;
+    if (targetPage > 1) scrollToTargetLabel();
+    for (const p of [targetPage - 2, targetPage - 1, targetPage + 1, targetPage + 2, targetPage + 3]) {
+      if (p >= 1 && p <= totalPages) renderPage(p);
+    }
     return true;
   } catch (err) {
     console.error(err);
+    teardownDocViewerRender();
     return false;
-  } finally {
-    if (pdf) await pdf.destroy().catch(() => {});
   }
 }
 
@@ -5943,6 +6167,7 @@ window.exportLocalFile = async (docId) => {
 
 function closeDocViewer() {
   docLoadSeq++;
+  teardownDocViewerRender();
   currentDocId = null;
   if ($('docViewer')) $('docViewer').classList.add('hidden');
   if ($('docViewerContent')) $('docViewerContent').innerHTML = '';
@@ -6307,8 +6532,8 @@ function renderUploadedSignatureUI() {
   const usingUpload = sigSource === 'upload' && hasUpload;
   const usingDraw = sigSource === 'draw' && sigInk;
 
-  if ($('sigDrawBox')) $('sigDrawBox').classList.toggle('active-sig', usingDraw);
-  if ($('sigUploadBox')) $('sigUploadBox').classList.toggle('active-sig', usingUpload);
+  // Point 34 (D13) : la classe active-sig n'a aucune règle CSS — la
+  // bascule est retirée (l'état visible passe par les badges ci-dessous).
   if ($('sigDrawBadge')) $('sigDrawBadge').classList.toggle('hidden', !usingDraw);
   if ($('useUploadedSigBtn')) $('useUploadedSigBtn').classList.toggle('hidden', !hasUpload || usingUpload);
   if ($('removeUploadedSigBtn')) $('removeUploadedSigBtn').classList.toggle('hidden', !hasUpload);
@@ -7198,10 +7423,28 @@ function timeEntrySignature(x) {
     extractExactCode3(x.siteCode) || '',
     String(x.site || '').trim(),
     String(x.cibtpId || ''),
-    String(x.report29 || ''),
+    // Point 34 (A2) : report29 est un OBJET — String() donnait
+    // « [object Object] », donc deux rapports différents ne se
+    // distinguaient jamais. Sérialisation JSON complète, et ajout des
+    // champs d'accès voies et de trajet : deux pointages qui ne
+    // diffèrent que par le rapport ou le trajet ne sont plus jugés
+    // « doublons ».
+    JSON.stringify(x.report29 || null),
     Boolean(x.gd21),
     Boolean(x.meal21),
     Number(x.routeHours) || 0,
+    String(x.trackStart || ''),
+    String(x.trackEnd || ''),
+    Number(x.trackHours) || 0,
+    String(x.routeDate201 || ''),
+    String(x.routeKind || ''),
+    String(x.routeFrom || ''),
+    String(x.routeTo19 || ''),
+    String(x.routeDirection19 || ''),
+    x.routeActual19 == null ? '' : String(x.routeActual19),
+    String(x.routeRole19 || ''),
+    Boolean(x.routeCrew19),
+    String(x.routeNote19 || ''),
     String(x.note || '').trim()
   ]);
 }
@@ -7254,10 +7497,12 @@ function updateSettingsPreview() {
   if (!el) return;
   const r = parseDecimal($('rate')?.value, Number(settings.rate) || 0);
   const nr = parseDecimal($('nightRate')?.value, Number(settings.nightRate) || 0);
+  // Point 34 (D11) : l'aperçu utilise aussi le coefficient net saisi.
+  const nc = parseDecimal($('netCoef')?.value, netCoef());
   const baseBrut = 151.67 * r;
   const dayBrut = 7 * r;
   const nightBonusH = r * (nr / 100);
-  el.innerHTML = `Base brute mensuelle (151,67 h) : <b style="color:var(--peach);">${money(baseBrut)}</b> · Brut journalier (7 h) : <b>${money(dayBrut)}</b> · Majoration nuit (+${nr} %) : <b>+${money(nightBonusH)} / h</b>`;
+  el.innerHTML = `Base brute mensuelle (151,67 h) : <b style="color:var(--peach);">${money(baseBrut)}</b> · Brut journalier (7 h) : <b>${money(dayBrut)}</b> · Majoration nuit (+${nr} %) : <b>+${money(nightBonusH)} / h</b> · Net estimé (${Math.round(nc * 100)} % du brut) : <b>${money(baseBrut * nc)}</b>`;
 }
 
 ['rate', 'nightRate', 'gdRate', 'mealRate', 'netCoef'].forEach((id) => {
@@ -7397,10 +7642,29 @@ on('exportBtn', 'click', async () => {
     ]);
     // §7.1 : au-delà de ~20 Mo de fichiers, proposer les « données seules »
     // (l'assemblage en mémoire du JSON géant peut tuer l'onglet iPhone).
+    // Point 34 (C8) : le total doit couvrir TOUT ce qui sera assemblé —
+    // pas seulement les fichiers locaux : les plannings et documents
+    // partagés (souvent l'essentiel du poids ; la sauvegarde réelle fait
+    // ~87 Mo) et les fichiers privés présents seulement dans le cloud.
     const totalLocalBytes = localEntries.reduce((n, e) => n + (Number(e.file?.size) || 0), 0);
+    const cloudMetas = await listPrivateFilesMeta().catch(() => null);
+    const localRawIds = new Set(localEntries.map((e) => String(e?.id || '')));
+    let cloudOnlyBytes = 0;
+    if (cloudMetas) {
+      for (const meta of cloudMetas) {
+        if (!meta?.id) continue;
+        const id = String(meta.id);
+        if (localRawIds.has(id) || localRawIds.has(`u_${uid}_${id}`)) continue;
+        cloudOnlyBytes += Number(meta.size) || 0;
+      }
+    }
+    let sharedBytes = 0;
+    for (const p of plannings) sharedBytes += Number(p.size) || (Number(p.chunkCount) || 0) * 375000;
+    for (const d of docs) sharedBytes += (Number(d.size) || (Number(d.chunkCount) || 0) * 375000) + String(d.text || '').length;
+    const totalBytes = totalLocalBytes + sharedBytes + cloudOnlyBytes;
     let includeFiles = true;
-    if (totalLocalBytes > 20 * 1024 * 1024) {
-      includeFiles = confirm(`Ta sauvegarde contient environ ${Math.round(totalLocalBytes / 1048576)} Mo de fichiers : sur iPhone, l'export complet peut échouer par manque de mémoire.\n\nOK = tenter quand même la sauvegarde complète (avec fichiers).\nAnnuler = sauvegarde « données seules » (sans les fichiers — ils restent dans le cloud).`);
+    if (totalBytes > 20 * 1024 * 1024) {
+      includeFiles = confirm(`Ta sauvegarde contient environ ${Math.round(totalBytes / 1048576)} Mo de fichiers (locaux, partagés et cloud) : sur iPhone, l'export complet peut échouer par manque de mémoire.\n\nOK = tenter quand même la sauvegarde complète (avec fichiers).\nAnnuler = sauvegarde « données seules » (sans les fichiers — ils restent dans le cloud).`);
     }
     const localFiles = [];
     for (const entry of includeFiles ? localEntries : []) {
@@ -7420,7 +7684,7 @@ on('exportBtn', 'click', async () => {
     if (includeFiles) {
       try {
         const localKeys = new Set(localFiles.map((lf) => String(lf.key)));
-        for (const meta of await listPrivateFilesMeta()) {
+        for (const meta of cloudMetas ?? await listPrivateFilesMeta()) {
           if (!meta || !meta.id || localKeys.has(String(meta.id))) continue;
           const dataBase64 = await getPrivateFileBase64(meta.id).catch(() => '');
           if (!dataBase64) {
@@ -7657,6 +7921,9 @@ on('importFile', 'change', async (e) => {
       setVal('nightRate', settings.nightRate);
       setVal('gdRate', settings.gdRate);
       setVal('mealRate', settings.mealRate);
+      // Point 34 (D11) : le champ netCoef de Paramètres doit aussi être
+      // rafraîchi après un import (il l'était à l'initialisation, pas ici).
+      setVal('netCoef', settings.netCoef);
     }
     items = await getAllItems();
     await deduplicateIdenticalTimeEntries().catch((err) => console.warn('Nettoyage doublons impossible :', err));

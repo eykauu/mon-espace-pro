@@ -1279,6 +1279,10 @@ details.drawer-box[open] > summary.drawer-summary > span:first-child::before {
 .dep-week-row.dep-week-current .dep-week-num { color: #172334; }
 .dep-week-row.dep-week-current .dep-week-site { color: #43536a; }
 .dep-week-row.dep-week-current .dep-cost-unit { color: #43536a; }
+/* Point 34 (D12) : sur la semaine courante (fond blanc), le champ coût
+   gardait son fond sombre d'origine — le € en #43536a y était illisible.
+   Fond clair assorti à la rangée : le € redevient lisible. */
+.dep-week-row.dep-week-current .dep-cost-input { background: #e8edf3; border-color: #c3cedd; color: #172334; }
 
 .dep-dot-dep { background: var(--peach); }
 .dep-dot-cp { background: #3b82f6; }
@@ -1336,6 +1340,12 @@ th { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spa
    réutilise .plan-canvas-wrap ; on neutralise le curseur « grab » (pas de
    déplacement à la souris ici) et chaque page est précédée d'un libellé. */
 .doc-canvas-wrap { cursor: auto; }
+/* Point 34 (C7) : emplacement réservé d'une page — sa hauteur exacte est
+   posée en ligne dès l'ouverture, pour que le défilement et les ancres
+   soient justes avant même le rendu du canvas ; le canvas rendu remplit
+   ensuite exactement l'emplacement. */
+.doc-page-slot { width: 100%; flex-shrink: 0; }
+.doc-page-slot .plan-page-canvas { display: block; width: 100%; height: 100%; box-sizing: border-box; }
 .doc-page-label {
   font-size: 11.5px;
   font-weight: 600;
@@ -1510,12 +1520,10 @@ footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: c
     overflow-x: clip;
     -webkit-tap-highlight-color: transparent;
   }
-  /* §11.1 (mobile uniquement) : 100dvh suit la barre d'adresse dynamique
-     de Safari iOS, contrairement à 100vh qui faisait « sauter » la zone. */
-  .sidebar {
-    min-height: calc(100dvh - 118px);
-    max-height: calc(100dvh - 118px);
-  }
+  /* §11.1 : la hauteur 100dvh de la barre latérale (100dvh suivait la
+     barre d'adresse dynamique de Safari iOS) a été neutralisée par le
+     correctif « onglets iPhone » plus bas (min-height: 0 /
+     max-height: none). Point 34 (D13) : la règle morte est supprimée. */
   body {
     background-attachment: scroll;
     font-size: 14.5px;
@@ -1976,8 +1984,9 @@ footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: c
   #panel-compare .row .field input { width: 100%; min-width: 0; max-width: 100%; }
   #panel-compare .row > button { width: 100%; }
 
-  /* Point 4 : suivi prévisionnel — champ mois contenu dans la carte et centré. */
-  .field:has(> #salaryMonth) { align-items: center; }
+  /* Point 4 : suivi prévisionnel — champ mois contenu dans la carte et centré.
+     (L'alignement du champ est regroupé avec son recadrage plus bas —
+     point 34 (D13), suppression du doublon .field:has(> #salaryMonth).) */
   #salaryMonth { width: 100%; min-width: 0; max-width: 100%; text-align: center; }
   #salaryMonth::-webkit-date-and-time-value { margin: 0; text-align: center; }
 
@@ -2109,7 +2118,7 @@ footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: c
      (la règle générale .field { max-width: none !important } ci-dessus
      annulait son max-width d'origine) ; la valeur du mois est centrée via
      le pseudo (marges auto), ce que text-align seul ne fait pas sous iOS. */
-  .field:has(> #salaryMonth) { max-width: 240px !important; margin-inline: auto; }
+  .field:has(> #salaryMonth) { max-width: 240px !important; margin-inline: auto; align-items: center; }
   #salaryMonth, #cmpMonth { text-align: center; }
   #salaryMonth::-webkit-date-and-time-value,
   #cmpMonth::-webkit-date-and-time-value { margin: 0 auto; text-align: center; }
@@ -2124,6 +2133,11 @@ footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: c
   .details27 { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 10px; }
   .details27 small { font-size: 10px; line-height: 1.3; }
   .details27 strong { font-size: 14px; }
+  /* Point 34 (D12) : en 3 colonnes, la case « gain » redevient une case
+     normale — la règle « pleine largeur » ci-dessus (pensée pour le
+     2 colonnes) la faisait passer sous les 2 premières cases en
+     laissant un vide à droite sur les pointages travaillés. */
+  .details27 .gain27 { grid-column: auto; display: block; padding-top: 0; border-top: 0; }
 
   /* Point 3 : lignes de détail de paie (cartes « Mes salaires mensuels ») —
      chaque ligne sur UNE ligne : libellé en nowrap (tronqué proprement si
