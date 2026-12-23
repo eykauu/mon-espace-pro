@@ -1400,15 +1400,21 @@ footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: c
   .sidebar button { width: auto; white-space: nowrap; padding: 10px 15px; min-height: 40px; }
   .grid-3, .sig-grid, .dep-months-grid { grid-template-columns: 1fr; }
 }
+/* Point 38 (§3.1) : nettoyage de l'ancien bloc @media (max-width: 680px)
+   qui se trouvait ici. Sept de ses huit règles étaient mortes —
+   intégralement écrasées par le bloc @media (max-width: 768px) plus bas
+   (mêmes sélecteurs, mêmes propriétés, ordre postérieur) : .topbar,
+   .brand-title, .cal-controls, .cal-cell, .cal-badge,
+   input/select/textarea, .inline-form, et la règle de grilles pour
+   .grid-4, .grid-5, .pick28, .shift-picks, .annual-meta, .details27.
+   Elles sont supprimées. La règle de grilles ne survit que réduite à
+   .grid-2 ci-dessous : c'est le seul sélecteur qu'aucune règle plus bas
+   ne repasse à une colonne (base : 2 colonnes) — sans elle, les grilles
+   .grid-2 resteraient en 2 colonnes sur téléphone. Vérifié par styles
+   calculés identiques avant/après à 390/680/768/1280 px. Le second bloc
+   680px (.report-toolbar…) plus bas est conservé : il n'est pas écrasé. */
 @media (max-width: 680px) {
-  .topbar { padding: 0 14px; }
-  .brand-title { font-size: 15px; }
-  .grid-4, .grid-5, .grid-2, .pick28, .shift-picks, .annual-meta, .details27 { grid-template-columns: 1fr; }
-  .cal-controls { width: 100%; justify-content: space-between; }
-  .cal-cell { min-height: 68px; padding: 6px; }
-  .cal-badge { font-size: 10px; padding: 2px 4px; }
-  input, select, textarea { font-size: 16px; }
-  .inline-form { flex-direction: column; }
+  .grid-2 { grid-template-columns: 1fr; }
 }
 
 /* --- ÉDITEUR RICHE RAPPORTS (STYLE WORD) --- */

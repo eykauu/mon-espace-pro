@@ -12,7 +12,7 @@
   <title>MON ESPACE PRO</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%231d140e'/%3E%3Cg fill='none' stroke='%23f0be95' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='4' y='3' width='16' height='14' rx='3'/%3E%3Cpath d='M4 11h16M8 17l-2 4m10-4 2 4M8.5 14h.01M15.5 14h.01'/%3E%3C/g%3E%3C/svg%3E">
   <link rel="apple-touch-icon" href="img/apple-touch-icon.png">
-  <link rel="stylesheet" href="css/style.css?v=20261223-1215">
+  <link rel="stylesheet" href="css/style.css?v=20261223-1230">
   <!-- Firebase -->
   <!-- §1.5 : SRI (integrity) sur les scripts CDN épinglés + §9.3 EmailJS épinglé en 4.4.1 -->
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js" integrity="sha384-AQ3POAMqIhwS81FrUH95ekxqBZHeP5tG2JfEL3+7GuTtfRLWnrRh32UxwzM+//A9" crossorigin="anonymous" defer></script>
@@ -22,9 +22,9 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" integrity="sha384-/1qUCSGwTur9vjf/z9lmu/eCUYbpOTgSjmpbMQZ1/CtX2v/WcAIKqRv+U1DUCG6e" crossorigin="anonymous" defer></script>
   <!-- Envoi d'e-mails direct (EmailJS) -->
   <script src="https://cdn.jsdelivr.net/npm/@emailjs/browser@4.4.1/dist/email.min.js" integrity="sha384-SALc35EccAf6RzGw4iNsyj7kTPr33K7RoGzYu+7heZhT8s0GZouafRiCg1qy44AS" crossorigin="anonymous" defer></script>
-  <script src="js/db.js?v=20261223-1215" defer></script>
-  <script src="js/cities-fr.js?v=20261223-1215" defer></script>
-  <script src="js/app.js?v=20261223-1215" defer></script>
+  <script src="js/db.js?v=20261223-1230" defer></script>
+  <script src="js/cities-fr.js?v=20261223-1230" defer></script>
+  <script src="js/app.js?v=20261223-1230" defer></script>
 </head>
 <body>
 
@@ -42,8 +42,8 @@
       </div>
 
       <div class="pay-tabs cols-2" style="margin-bottom:18px;" role="tablist" aria-label="Mode d'accès">
-        <button type="button" id="tab-auth-login" class="active" onclick="authTab('login')">Connexion</button>
-        <button type="button" id="tab-auth-register" onclick="authTab('register')">Inscription</button>
+        <button type="button" id="tab-auth-login" class="active" role="tab" aria-selected="true" onclick="authTab('login')">Connexion</button>
+        <button type="button" id="tab-auth-register" role="tab" aria-selected="false" onclick="authTab('register')">Inscription</button>
       </div>
 
       <div id="panel-auth-login">
@@ -219,8 +219,8 @@
             </div>
 
             <div class="pay-tabs cols-2" role="tablist" aria-label="Rubriques planning et agenda">
-              <button type="button" id="tab-plan-company" class="active" onclick="planTab('company')">Planning entreprise</button>
-              <button type="button" id="tab-plan-agenda" onclick="planTab('agenda')">Agenda personnalisé</button>
+              <button type="button" id="tab-plan-company" class="active" role="tab" aria-selected="true" onclick="planTab('company')">Planning entreprise</button>
+              <button type="button" id="tab-plan-agenda" role="tab" aria-selected="false" onclick="planTab('agenda')">Agenda personnalisé</button>
             </div>
 
             <!-- Onglet 1 : Planning entreprise (commun) -->
@@ -572,10 +572,10 @@
         <section id="salary" class="page hidden">
           <div class="section-title"><h2>Mon espace rémunération</h2></div>
           <div class="pay-tabs" role="tablist" aria-label="Rubriques salaire">
-            <button type="button" id="tab-forecast" class="active" onclick="payTab('forecast')">Mon prochain salaire</button>
-            <button type="button" id="tab-compare" onclick="payTab('compare')">Analyse de paie</button>
-            <button type="button" id="tab-archive" onclick="payTab('archive')">Mes bulletins de paie</button>
-            <button type="button" id="tab-cibtp" onclick="payTab('cibtp')">Congés CIBTP</button>
+            <button type="button" id="tab-forecast" class="active" role="tab" aria-selected="true" onclick="payTab('forecast')">Mon prochain salaire</button>
+            <button type="button" id="tab-compare" role="tab" aria-selected="false" onclick="payTab('compare')">Analyse de paie</button>
+            <button type="button" id="tab-archive" role="tab" aria-selected="false" onclick="payTab('archive')">Mes bulletins de paie</button>
+            <button type="button" id="tab-cibtp" role="tab" aria-selected="false" onclick="payTab('cibtp')">Congés CIBTP</button>
           </div>
 
           <div id="panel-forecast">
@@ -1105,8 +1105,8 @@
           </div>
 
           <div class="pay-tabs cols-2" role="tablist" aria-label="Rubriques mon compte">
-            <button type="button" id="tab-account-profile" class="active" onclick="accountTab('profile')">Mon profil</button>
-            <button type="button" id="tab-account-password" onclick="accountTab('password')">Mot de passe</button>
+            <button type="button" id="tab-account-profile" class="active" role="tab" aria-selected="true" onclick="accountTab('profile')">Mon profil</button>
+            <button type="button" id="tab-account-password" role="tab" aria-selected="false" onclick="accountTab('password')">Mot de passe</button>
           </div>
 
           <div id="panel-account-profile">

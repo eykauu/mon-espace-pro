@@ -804,12 +804,20 @@ function clearSessionState() {
   closeLocalFileModal();
 }
 
+// Point 38 (§3.2) : les boutons des .pay-tabs portent role="tab" —
+// leur aria-selected suit la classe active à chaque bascule d'onglet.
+function syncTabAria(btn, selected) {
+  if (btn) btn.setAttribute('aria-selected', selected ? 'true' : 'false');
+}
+
 window.authTab = (tab) => {
   const isReg = tab === 'register';
   if ($('panel-auth-login')) $('panel-auth-login').classList.toggle('hidden', isReg);
   if ($('panel-auth-register')) $('panel-auth-register').classList.toggle('hidden', !isReg);
   if ($('tab-auth-login')) $('tab-auth-login').classList.toggle('active', !isReg);
   if ($('tab-auth-register')) $('tab-auth-register').classList.toggle('active', isReg);
+  syncTabAria($('tab-auth-login'), !isReg);
+  syncTabAria($('tab-auth-register'), isReg);
   if ($('authSub')) $('authSub').textContent = isReg ? 'INSCRIPTION' : 'CONNEXION';
   if ($('loginError')) $('loginError').textContent = '';
   if ($('registerError')) $('registerError').textContent = '';
@@ -992,6 +1000,7 @@ window.accountTab = (tab) => {
     const btn = $('tab-account-' + k);
     if (panel) panel.classList.toggle('hidden', k !== tab);
     if (btn) btn.classList.toggle('active', k === tab);
+    syncTabAria(btn, k === tab);
   });
   if ($('passwordMsg')) {
     $('passwordMsg').textContent = '';
@@ -1500,7 +1509,7 @@ function dailyNetMap(rows) {
     map.set(x.date, d);
   }
   for (const d of map.values()) {
-    d.fees = round2((d.gd ? Number(settings.gdRate) : 0) + (d.meal ? Number(settings.mealRate) : 0));
+    d.fees = round2((d.gd ? settingOrDefault('gdRate') : 0) + (d.meal ? settingOrDefault('mealRate') : 0));
     d.extra = round2(d.night * rate * nr * netCoef()) + d.fees;
     d.net = round2(d.hours * rate * netCoef() + d.extra);
   }
@@ -2027,6 +2036,7 @@ window.planTab = (tab) => {
     const btn = $('tab-plan-' + k);
     if (panel) panel.classList.toggle('hidden', k !== tab);
     if (btn) btn.classList.toggle('active', k === tab);
+    syncTabAria(btn, k === tab);
   });
   if (tab === 'agenda') renderCalendar();
 };
@@ -2994,10 +3004,10 @@ function live22() {
     if (x.allowFees) {
       const gd = $('gd21').checked;
       const meal = $('meal21').checked;
-      const fees = (gd ? Number(settings.gdRate) : 0) + (meal ? Number(settings.mealRate) : 0);
+      const fees = (gd ? settingOrDefault('gdRate') : 0) + (meal ? settingOrDefault('mealRate') : 0);
       const same = items.filter((a) => a.kind === 'time' && a.id !== excludeId && a.date === date && canHaveIndemnities(a));
       const hasGD = same.some((a) => a.gd21), hasMeal = same.some((a) => a.meal21);
-      const deltaFeesNext = (gd && !hasGD ? Number(settings.gdRate) : 0) + (meal && !hasMeal ? Number(settings.mealRate) : 0);
+      const deltaFeesNext = (gd && !hasGD ? settingOrDefault('gdRate') : 0) + (meal && !hasMeal ? settingOrDefault('mealRate') : 0);
       const afterNext = nextBaseNet + deltaFeesNext;
       const nextDelta = deltaFeesNext > 0 ? ` <span style="color:var(--peach);">(+${money(deltaFeesNext)})</span>` : '';
       el.innerHTML = `
@@ -3029,12 +3039,12 @@ function live22() {
   const bonusNet = bonus * netCoef();
   const gd = x.allowFees && $('gd21').checked;
   const meal = x.allowFees && $('meal21').checked;
-  const fees = (gd ? Number(settings.gdRate) : 0) + (meal ? Number(settings.mealRate) : 0);
+  const fees = (gd ? settingOrDefault('gdRate') : 0) + (meal ? settingOrDefault('mealRate') : 0);
   const extra = bonusNet + fees;
 
   const same = items.filter((a) => a.kind === 'time' && a.id !== excludeId && a.date === date && canHaveIndemnities(a));
   const hasGD = same.some((a) => a.gd21), hasMeal = same.some((a) => a.meal21);
-  const deltaFeesNext = (gd && !hasGD ? Number(settings.gdRate) : 0) + (meal && !hasMeal ? Number(settings.mealRate) : 0);
+  const deltaFeesNext = (gd && !hasGD ? settingOrDefault('gdRate') : 0) + (meal && !hasMeal ? settingOrDefault('mealRate') : 0);
 
   const curAfter = curBaseNet + bonusNet;
   const nextAfter = nextBaseNet + deltaFeesNext;
@@ -3574,7 +3584,7 @@ function renderTimes() {
         const ah = getAbsenceHours(x);
         const dedBrut = ah * rate;
         const fees = isUnpaidAbsenceOnly(x)
-          ? (x.gd21 ? Number(settings.gdRate) : 0) + (x.meal21 ? Number(settings.mealRate) : 0)
+          ? (x.gd21 ? settingOrDefault('gdRate') : 0) + (x.meal21 ? settingOrDefault('mealRate') : 0)
           : 0;
         const borderStyle = paidLeave ? 'border-color:rgba(240,190,149,0.38);' : 'border-color:var(--danger-border);';
         const iconStyle = paidLeave ? 'background:var(--peach-soft);color:var(--peach);' : 'background:var(--danger-bg);color:var(--danger-txt);';
@@ -3608,7 +3618,7 @@ function renderTimes() {
       const first = !seen.has(x.date);
       seen.add(x.date);
       const allowFees = canHaveIndemnities(x);
-      const fees = allowFees ? (x.gd21 ? Number(settings.gdRate) : 0) + (x.meal21 ? Number(settings.mealRate) : 0) : 0;
+      const fees = allowFees ? (x.gd21 ? settingOrDefault('gdRate') : 0) + (x.meal21 ? settingOrDefault('mealRate') : 0) : 0;
       const ot = Number(x.overtimeHours) || 0;
       return `
         <article class="entry27">
@@ -3649,6 +3659,7 @@ window.payTab = (tab) => {
     const btn = $('tab-' + k);
     if (panel) panel.classList.toggle('hidden', k !== tab);
     if (btn) btn.classList.toggle('active', k === tab);
+    syncTabAria(btn, k === tab);
   });
   if (tab === 'compare') { cmpLoad(); claimRender(); }
   if (tab === 'cibtp') renderCibtp();
@@ -5069,12 +5080,36 @@ function queueTravelSave(key, task) {
   return next;
 }
 
+// Point 38 (§2.2) : les semaines/mois Déplacements s'écrivent désormais
+// sous un ID DÉTERMINISTE (dep_week_<weekStart> / dep_month_<ym>) pour
+// éviter les doublons multi-appareils. Coexistence avec les anciens
+// documents à ID aléatoire (créés avant ce point) : le déterministe fait
+// foi champ par champ, et les champs qu'il n'a pas encore (une écriture
+// partielle — statut seul ou coût seul — crée le document avec les seuls
+// champs touchés) sont complétés depuis l'hérité. Ni doublon affiché,
+// ni perte : la première écriture reprend les valeurs affichées.
+function mergeDepLegacy(det, legacy) {
+  if (legacy) {
+    for (const k of Object.keys(legacy)) {
+      if (!(k in det)) det[k] = legacy[k];
+    }
+  }
+  return det;
+}
 function getDepWeekItem(weekStart) {
-  return items.find((x) => x.kind === 'dep_week' && x.weekStart === weekStart) || null;
+  const all = items.filter((x) => x.kind === 'dep_week' && x.weekStart === weekStart);
+  if (!all.length) return null;
+  const det = all.find((x) => x.id === `dep_week_${weekStart}`);
+  if (!det) return all[0];
+  return mergeDepLegacy(det, all.find((x) => x !== det));
 }
 
 function getDepMonthItem(ym) {
-  return items.find((x) => x.kind === 'dep_month' && x.month === ym) || null;
+  const all = items.filter((x) => x.kind === 'dep_month' && x.month === ym);
+  if (!all.length) return null;
+  const det = all.find((x) => x.id === `dep_month_${ym}`);
+  if (!det) return all[0];
+  return mergeDepLegacy(det, all.find((x) => x !== det));
 }
 
 function countWeekGdDays(weekStart, weekEnd) {
@@ -5414,13 +5449,11 @@ window.onDepWeekStatusChange = (weekStart, newStatus) => {
   updateTravelSummaries(travelYear);
 
   queueTravelSave(`week:${weekStart}`, async () => {
+    // Point 38 (§2.2) : écriture sous l'ID déterministe — updateItem
+    // crée le document s'il n'existe pas encore (set + merge).
+    await updateItem(`dep_week_${weekStart}`, payload);
     const cur = getDepWeekItem(weekStart);
-    if (cur && !String(cur.id).startsWith('__pending_dep_')) {
-      await updateItem(cur.id, payload);
-    } else {
-      const realId = await saveItem(payload);
-      if (cur) cur.id = realId;
-    }
+    if (cur) cur.id = `dep_week_${weekStart}`;
   }).catch((err) => {
     console.error(err);
     alert(`Erreur lors de l'enregistrement de la semaine : ${err.message || err}`);
@@ -5443,13 +5476,10 @@ window.onDepWeekCostChange = (weekStart, rawVal) => {
   updateTravelSummaries(travelYear);
 
   queueTravelSave(`week:${weekStart}`, async () => {
+    // Point 38 (§2.2) : ID déterministe, comme pour le statut.
+    await updateItem(`dep_week_${weekStart}`, payload);
     const cur = getDepWeekItem(weekStart);
-    if (cur && !String(cur.id).startsWith('__pending_dep_')) {
-      await updateItem(cur.id, payload);
-    } else {
-      const realId = await saveItem(payload);
-      if (cur) cur.id = realId;
-    }
+    if (cur) cur.id = `dep_week_${weekStart}`;
   }).catch((err) => {
     console.error(err);
     alert(`Erreur lors de l'enregistrement du gîte : ${err.message || err}`);
@@ -5463,13 +5493,16 @@ window.onDepMonthSalaryChange = (ym, rawVal) => {
   const salInput = document.querySelector(`[data-dep-sal="${ym}"]`);
 
   if (trimmed === '') {
-    if (existing) {
-      items = items.filter((x) => x !== existing);
+    const monthItems = items.filter((x) => x.kind === 'dep_month' && x.month === ym);
+    if (monthItems.length) {
+      items = items.filter((x) => !(x.kind === 'dep_month' && x.month === ym));
       queueTravelSave(`month:${ym}`, async () => {
-        const realId = existing.id;
-        if (realId && !String(realId).startsWith('__pending_dep_')) {
-          await deleteItem(realId);
-        }
+        // Point 38 (§2.2) : on supprime le document déterministe ET tout
+        // ancien document hérité du même mois — sinon l'hérité referait
+        // surface au prochain chargement et le salaire reviendrait.
+        const ids = new Set(monthItems.map((mi) => mi.id).filter((id) => id && !String(id).startsWith('__pending_dep_')));
+        ids.add(`dep_month_${ym}`);
+        for (const id of ids) await deleteItem(id).catch(() => {});
       }).catch(console.error);
     }
     const resolved = resolveMonthSalary(ym);
@@ -5491,11 +5524,9 @@ window.onDepMonthSalaryChange = (ym, rawVal) => {
   updateTravelSummaries(travelYear);
 
   queueTravelSave(`month:${ym}`, async () => {
-    if (!String(target.id).startsWith('__pending_dep_m_')) {
-      await updateItem(target.id, payload);
-    } else {
-      target.id = await saveItem(payload);
-    }
+    // Point 38 (§2.2) : écriture sous l'ID déterministe dep_month_<ym>.
+    await updateItem(`dep_month_${ym}`, payload);
+    target.id = `dep_month_${ym}`;
   }).catch((err) => {
     console.error(err);
     alert(`Erreur lors de l'enregistrement du salaire : ${err.message || err}`);
@@ -5546,7 +5577,12 @@ async function extractPdfText(file) {
       const clean = fixPdfEncoding(content.items.map((it) => it.str).join(' ').replace(/\s+/g, ' ').trim());
       if (clean) fullText += `[Page ${p}] ${clean}\n`;
     }
-    return { text: fullText.trim(), pages: pdf.numPages };
+    // Point 38 (§1.4) : normalisation NFC dès l'extraction — les index
+    // de recherche sont calculés sur le texte normalisé puis appliqués
+    // au texte stocké ; en NFC, un caractère accentué compte pour 1 des
+    // deux côtés (en NFD, il en compterait 2 côté brut) : les décalages
+    // d'extraits et de pages disparaissent.
+    return { text: fullText.trim().normalize('NFC'), pages: pdf.numPages };
   } finally {
     await pdf.destroy().catch(() => {});
   }

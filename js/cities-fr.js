@@ -199,6 +199,24 @@ function registerCityName(officialName, override = false) {
   }
 }
 
+// Point 38 (§1.2) : les vrais homonymes portent EXACTEMENT le même nom
+// officiel (« Saint-Martin » revient des dizaines de fois) — le test
+// existing !== clean de registerCityName ne les voyait jamais. On compte
+// donc les occurrences normalisées de la LISTE OFFICIELLE (API ou
+// cache) : dès qu'une forme normalisée y apparaît au moins 2 fois, elle
+// est marquée ambiguë, quel que soit l'ordre d'enregistrement.
+function registerOfficialCityNames(names) {
+  const seenInApi = new Set();
+  for (const nom of names) {
+    const norm = normCityStr(String(nom || '').trim());
+    if (norm && norm.length >= 2) {
+      if (seenInApi.has(norm)) AMBIGUOUS_CITY_NORMS.add(norm);
+      else seenInApi.add(norm);
+    }
+    registerCityName(nom, false);
+  }
+}
+
 for (const c of BUILTIN_FRENCH_CITIES) {
   registerCityName(c, true);
 }
@@ -273,9 +291,7 @@ async function ensureFrenchCitiesLoaded() {
   citiesLoadPromise = (async () => {
     const cached = await readCachedCommunes();
     if (cached && Array.isArray(cached.list) && cached.list.length > 30000) {
-      for (const nom of cached.list) {
-        registerCityName(nom, false);
-      }
+      registerOfficialCityNames(cached.list);
       allCommunesLoaded = true;
       if (!cached.updatedAt || Date.now() - cached.updatedAt > CITIES_CACHE_TTL_MS) {
         fetchAndCacheAllFrenchCommunes().catch(() => {});
@@ -315,11 +331,9 @@ async function fetchAndCacheAllFrenchCommunes() {
 
     const names = [];
     for (const item of data) {
-      if (item && item.nom) {
-        names.push(item.nom);
-        registerCityName(item.nom, false);
-      }
+      if (item && item.nom) names.push(item.nom);
     }
+    registerOfficialCityNames(names);
     allCommunesLoaded = true;
     citiesFetchFailedThisSession = false;
     await writeCachedCommunes(names);

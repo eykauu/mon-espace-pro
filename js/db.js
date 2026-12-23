@@ -598,8 +598,15 @@ const inFlightPrivateFiles = new Map();
 // §3.7 : verrou d'envoi par item — deux envois concurrents du même fichier
 // ne peuvent plus s'entrelacer chunk à chunk.
 const privateUploadChains = new Map();
+
+// Point 38 (§2.3) : verrous d'envoi et téléchargements en vol sont isolés
+// par utilisateur — deux comptes sur le même appareil ne doivent pas se
+// renvoyer le fichier privé l'un de l'autre pour un même itemId.
+function privateFileScopedKey(itemId) {
+  return `${currentUser?.uid || ''}:${String(itemId)}`;
+}
 function withPrivateUploadLock(itemId, fn) {
-  const key = String(itemId);
+  const key = privateFileScopedKey(itemId);
   const prev = privateUploadChains.get(key) || Promise.resolve();
   const run = prev.catch(() => {}).then(fn);
   privateUploadChains.set(key, run);
@@ -715,7 +722,7 @@ async function getPrivateFile(itemId) {
       return cached; // métadonnées anciennes, sans empreinte : repli nom+taille
     }
   }
-  const key = String(itemId);
+  const key = privateFileScopedKey(itemId);
   if (inFlightPrivateFiles.has(key)) return inFlightPrivateFiles.get(key);
   const req = (async () => {
     const file = await downloadPrivateFileFromCloud(itemId, meta);
@@ -970,6 +977,31 @@ function openLocalPdfDB() {
 function localFileIndexStorageKey() {
   return `mep_local_file_index_${currentUser?.uid || ''}`;
 }
+
+// Point 38 (§2.3) : les fichiers partagés (clés shared_*) sont communs à
+// tous les comptes de l'appareil (même cache IndexedDB) — leur index
+// léger vit donc dans une clé localStorage DÉDIÉE, commune aux comptes,
+// et non plus dans l'index par utilisateur : pruneSharedLocalCache ne
+// dépend plus du compte connecté. Les entrées shared_* déjà présentes
+// dans un index de compte sont migrées à la première écriture et restent
+// lues en attendant (comportement mono-compte inchangé).
+const SHARED_FILE_INDEX_KEY = 'mep_shared_file_index';
+function readSharedFileIndex() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SHARED_FILE_INDEX_KEY) || '{}');
+    return raw && typeof raw === 'object' ? raw : {};
+  } catch (err) {
+    return {};
+  }
+}
+function writeSharedFileIndex(index) {
+  try {
+    localStorage.setItem(SHARED_FILE_INDEX_KEY, JSON.stringify(index));
+  } catch (err) { /* index perdu = simple re-contrôle au prochain passage */ }
+}
+function isSharedFileKey(storageKey) {
+  return String(storageKey || '').startsWith('shared_');
+}
 function readLocalFileIndex() {
   try {
     const raw = JSON.parse(localStorage.getItem(localFileIndexStorageKey()) || '{}');
@@ -984,11 +1016,30 @@ function writeLocalFileIndex(index) {
   } catch (err) { /* index perdu = simple re-contrôle au prochain passage */ }
 }
 function indexLocalFile(storageKey, meta) {
+  if (isSharedFileKey(storageKey)) {
+    const shared = readSharedFileIndex();
+    shared[storageKey] = meta;
+    writeSharedFileIndex(shared);
+    // Migration douce : l'entrée héritée quitte l'index du compte.
+    const own = readLocalFileIndex();
+    if (storageKey in own) {
+      delete own[storageKey];
+      writeLocalFileIndex(own);
+    }
+    return;
+  }
   const index = readLocalFileIndex();
   index[storageKey] = meta;
   writeLocalFileIndex(index);
 }
 function unindexLocalFile(storageKey) {
+  if (isSharedFileKey(storageKey)) {
+    const shared = readSharedFileIndex();
+    if (storageKey in shared) {
+      delete shared[storageKey];
+      writeSharedFileIndex(shared);
+    }
+  }
   const index = readLocalFileIndex();
   if (storageKey in index) {
     delete index[storageKey];
@@ -996,7 +1047,23 @@ function unindexLocalFile(storageKey) {
   }
 }
 function listLocalFileIndexEntries() {
-  return Object.entries(readLocalFileIndex()).map(([key, meta]) => ({ key, meta }));
+  // Fusion index du compte + index partagé dédié (point 38, §2.3) : les
+  // consommateurs (migration, synchro) voient toujours tout, comme avant.
+  const merged = new Map();
+  for (const [key, meta] of Object.entries(readLocalFileIndex())) merged.set(key, meta);
+  for (const [key, meta] of Object.entries(readSharedFileIndex())) merged.set(key, meta);
+  return [...merged.entries()].map(([key, meta]) => ({ key, meta }));
+}
+
+// Entrées shared_* uniquement : index dédié + éventuelles entrées
+// héritées encore présentes dans l'index du compte connecté.
+function listSharedFileIndexEntries() {
+  const merged = new Map();
+  for (const [key, meta] of Object.entries(readLocalFileIndex())) {
+    if (isSharedFileKey(key)) merged.set(key, meta);
+  }
+  for (const [key, meta] of Object.entries(readSharedFileIndex())) merged.set(key, meta);
+  return [...merged.entries()].map(([key, meta]) => ({ key, meta }));
 }
 
 // Point 34 (A3) : liste des seules clés présentes en IndexedDB (getAllKeys,
@@ -1108,8 +1175,7 @@ async function deleteLocalPdf(docId) {
 // §4.3 : éviction du cache des fichiers partagés — on ne garde que les
 // 10 plus récemment ouverts, le reste sera re-téléchargé depuis le cloud.
 async function pruneSharedLocalCache(keep = 10) {
-  const entries = listLocalFileIndexEntries()
-    .filter((e) => e.key.startsWith('shared_'))
+  const entries = listSharedFileIndexEntries()
     .sort((a, b) => (b.meta?.updatedAt || 0) - (a.meta?.updatedAt || 0));
   for (const entry of entries.slice(keep)) {
     await deleteLocalPdf(entry.key).catch(() => {});
