@@ -5977,8 +5977,45 @@ function renderSommaireExcerpt(rawText, terms) {
   // Queue éventuelle : début de l'entrée suivante, coupée avant ses
   // pointillés — affichée telle quelle, sans la suite de points.
   const tail = cleanFragment(rawText.slice(last).replace(/(?:\.\s*){3,}[\s\S]*$/, ''));
-  if (tail && /[a-zà-ÿ]/i.test(tail)) rows.push(`<span class="toc-tail">${highlightExcerpt(tail, terms)}</span>`);
+  // Point 33 : une queue qui est le DÉBUT d'une autre entrée de sommaire
+  // (n° de section ou « ANNEXE ») sans son numéro n'est plus affichée —
+  // chaque entrée affichée doit se terminer par sa page (quand ses
+  // pointillés commencent dans la fenêtre, searchDocs prolonge l'extrait
+  // jusqu'à son numéro : voir completeSommaireEntryEnd).
+  const tailIsEntryStart = /^\s*(\d+(\.\d+)*\.?\s+|annexe\b)/i.test(tail);
+  if (tail && /[a-zà-ÿ]/i.test(tail) && !tailIsEntryStart) rows.push(`<span class="toc-tail">${highlightExcerpt(tail, terms)}</span>`);
   return rows.join('');
+}
+// Point 33 : la fenêtre d'extrait (±80/+220 autour du match) peut couper
+// une entrée de sommaire en plein pointillés — l'entrée affichée perdait
+// alors son numéro (capture de Maxime : « 7.6.1. Pose des détecteurs »
+// sans numéro, alors que le texte porte « ......12 » juste au-delà de la
+// fenêtre). Si l'extrait contient au moins une entrée complète et qu'une
+// entrée suivante y est commencée (pointillés entamés dans la fenêtre),
+// on prolonge la fenêtre jusqu'à la fin du numéro de cette entrée ; si
+// seul son titre est visible mais que ses pointillés + numéro se
+// terminent près (≤ 160 caractères), on la complète aussi — une seule
+// fois, pour ne pas dérouler tout le sommaire. L'attribution des
+// numéros a été revérifiée sur le texte réel de la DTS 15 : le numéro
+// suit toujours les pointillés de SON entrée (37 entrées, suite
+// croissante).
+function completeSommaireEntryEnd(text, start, end) {
+  const leaderRe = /(?:\.\s*){3,}\s*\d{1,3}\b/g;
+  const probe = text.slice(start, Math.min(text.length, end + 400));
+  let m, anyLeader = false, lastStarted = null;
+  while ((m = leaderRe.exec(probe)) !== null) {
+    anyLeader = true;
+    if (start + m.index >= end) break;
+    lastStarted = m;
+  }
+  if (!anyLeader || !lastStarted) return end;
+  let newEnd = Math.max(end, start + lastStarted.index + lastStarted[0].length);
+  if (newEnd === end) {
+    const tail = text.slice(end, Math.min(text.length, end + 160));
+    const tm = tail.match(/^\s*\S[^]{0,140}?(?:\.\s*){3,}\s*\d{1,3}\b/);
+    if (tm && /[a-zà-ÿ]/i.test(tm[0])) newEnd = end + tm[0].length;
+  }
+  return newEnd;
 }
 function getPageNumber(text, idx) {
   const m = (text || '').slice(0, Math.max(0, idx)).match(/\[Page (\d+)\]/g);
@@ -6009,44 +6046,82 @@ function findBestMatch(doc, q, terms) {
 // Point 29 : cette deuxième proposition doit viser le DÉBUT DU CHAPITRE, pas
 // une simple mention au passage. Le sommaire donne la cible : sa ligne se
 // termine par des pointillés suivis du numéro de page IMPRIMÉ du chapitre.
-// On privilégie donc l'occurrence en position de titre — le texte extrait
-// tient sur une « ligne » par page ([Page N] …), donc un titre de chapitre
-// est en début de page, éventuellement précédé de son numéro de section
-// (« 7.6. »), et jamais suivi de pointillés de sommaire — la plus proche de
-// la page imprimée (décalage imprimé/extrait plausible : page de garde et
-// sommaire décalent souvent de 1 à 3). À défaut de titre : repli point 27
-// (première autre occurrence). Les lignes de type sommaire (pointillés +
-// numéro) sont exclues dans tous les cas pour cette deuxième proposition.
+// Point 33 (retour réel de Maxime sur la DTS 15, texte intégral relu dans sa
+// sauvegarde du 2026-12-21) : le point 29 échouait encore — la 2e proposition
+// tombait sur le sommaire des ANNEXES (page 4). Trois causes, trois correctifs :
+//  1. une page ENTIÈRE peut être un sommaire (principal ou annexes) : on
+//     repère les pages « sommaire » à leur densité d'entrées (pointillés +
+//     numéro) et on exclut TOUTES leurs occurrences comme candidates
+//     chapitre. Sur la DTS 15 réelle, seules les pages 3 et 4 portent de
+//     telles entrées (37 et 16) ; toutes les pages de corps en ont 0.
+//  2. la fenêtre de détection « ligne de sommaire » (60 caractères) était
+//     plus courte que les pointillés réels (~90 caractères) : portée à 300.
+//  3. le test « titre = début de page » échouait sur les vraies pages, qui
+//     commencent par un en-tête courant (« … Page 12 Retour Sommaire »)
+//     avant l'intitulé. Le vrai repère du chapitre : le numéro de section
+//     de l'entrée du sommaire (« 7.6. ») repris juste avant l'intitulé
+//     dans le corps (« … Retour Sommaire 7.6. Pédales électroniques
+//     7.6.1. … »). Priorités : (1) occurrence précédée du même numéro de
+//     section, hors sommaires et hors segments « annexe » ; (2) occurrence
+//     dans la fenêtre imprimé..imprimé+6 ; (3) repli point 27 (première
+//     autre occurrence) — toujours hors pages sommaire ; (4) le reste.
 function findAdditionalMatch(doc, q, terms, first) {
   if (!first || !first.inText) return null;
   const text = doc.text || '', norm = normalizeText(text);
 
-  // Bloc (« ligne ») contenant un index : la page entière du texte extrait.
-  const blockOf = (idx) => {
-    const start = norm.lastIndexOf('\n', Math.max(0, idx - 1)) + 1;
-    let end = norm.indexOf('\n', idx);
-    if (end === -1) end = norm.length;
-    return { start, end };
-  };
-  // Pointillés de sommaire (points éventuellement espacés) + numéro imprimé.
-  const leaderRe = /(?:\.\s*){3,}\s*(\d{1,3})\b/;
-
-  // Numéro de page imprimé visé par la ligne de sommaire du match principal.
-  let printed = null;
+  // Segments de page ([Page N] …) et pages « sommaire » (≥ 3 entrées
+  // pointillés + numéro sur la page).
+  const pageSegs = [];
   {
-    const b = blockOf(first.index);
-    const m = norm.slice(first.index, b.end).match(leaderRe);
-    if (m) printed = Number(m[1]);
+    const marks = [...text.matchAll(/\[Page (\d+)\]/g)];
+    for (let i = 0; i < marks.length; i++) {
+      pageSegs.push({
+        page: Number(marks[i][1]),
+        start: marks[i].index,
+        end: i + 1 < marks.length ? marks[i + 1].index : text.length
+      });
+    }
+    if (!pageSegs.length) pageSegs.push({ page: 1, start: 0, end: text.length });
   }
-  // L'occurrence est-elle sur une ligne de sommaire (pointillés + numéro
-  // juste après elle) ?
-  const isSommaireSpot = (idx) => leaderRe.test(norm.slice(idx, idx + q.length + 60));
-  // L'occurrence est-elle en position de titre : début de page, précédée au
-  // plus de son numéro de section (« 7.6. ») ?
-  const isTitleSpot = (idx) => {
-    const b = blockOf(idx);
-    const before = norm.slice(b.start, idx).replace(/^\[page \d+\]\s*/, '');
-    return /^\s*(\d+(\.\d+)*\.?)?\s*$/.test(before);
+  const segOf = (idx) => pageSegs.find((s) => idx >= s.start && idx < s.end) || pageSegs[pageSegs.length - 1];
+  const sommairePages = new Set(pageSegs
+    .filter((s) => (norm.slice(s.start, s.end).match(/(?:\.\s*){3,}\s*\d{1,3}\b/g) || []).length >= 3)
+    .map((s) => s.page));
+
+  // Cible lue dans l'entrée de sommaire du match principal : numéro de
+  // page imprimé (pointillés + numéro juste après l'occurrence) et numéro
+  // de section (« 7.6. » juste avant l'occurrence dans son entrée).
+  let printed = null, section = null;
+  {
+    const rest = norm.slice(first.index + q.length, first.index + q.length + 300);
+    const m = rest.match(/^\s*(?:\.\s*){3,}\s*(\d{1,3})\b/);
+    if (m) printed = Number(m[1]);
+    const seg = segOf(first.index);
+    const before = norm.slice(Math.max(seg.start, first.index - 40), first.index);
+    const sm = before.match(/(\d+(?:\.\d+)*)\.?\s*$/);
+    if (sm) section = sm[1];
+  }
+
+  // L'occurrence est-elle suivie de pointillés + numéro (ligne de
+  // sommaire) ? Fenêtre large : les pointillés réels font ~90 caractères.
+  const isSommaireSpot = (idx) => {
+    const rest = norm.slice(idx + q.length, idx + q.length + 300);
+    return /^\s*(?:\.\s*){3,}\s*\d{1,3}\b/.test(rest);
+  };
+  // L'occurrence est-elle l'intitulé du chapitre : juste précédée du
+  // numéro de section de l'entrée du sommaire ?
+  const isSectionHeading = (c) => {
+    if (!section) return false;
+    const seg = segOf(c.start);
+    const before = norm.slice(Math.max(seg.start, c.start - 48), c.start);
+    const m = before.match(/(\d+(?:\.\d+)*)\.?\s*$/);
+    return !!m && m[1] === section;
+  };
+  // L'occurrence appartient-elle à un intitulé d'annexe (« Annexe 10 … »
+  // juste avant elle sur sa page) ?
+  const isAnnexeSpot = (c) => {
+    const seg = segOf(c.start);
+    return /annexe/.test(norm.slice(Math.max(seg.start, c.start - 200), c.start));
   };
 
   // Toutes les occurrences pertinentes situées sur une autre page.
@@ -6077,32 +6152,23 @@ function findAdditionalMatch(doc, q, terms, first) {
     pos += anchor.length;
   }
 
-  const usable = cands.filter((c) => !isSommaireSpot(c.start));
-
-  // 1) Occurrence-titre : la plus proche de la page imprimée si le sommaire
-  //    en donne une (décalage plausible -1..+5), sinon la première venue.
-  const titles = usable.filter((c) => isTitleSpot(c.start));
-  if (titles.length) {
-    let pool = titles;
-    if (printed !== null) {
-      const near = titles.filter((c) => c.page - printed >= -1 && c.page - printed <= 5);
-      if (near.length) pool = near;
+  const usable = cands.filter((c) => !sommairePages.has(c.page) && !isSommaireSpot(c.start));
+  const inWindow = (c) => printed === null || (c.page >= printed && c.page <= printed + 6);
+  const tiers = [
+    usable.filter((c) => isSectionHeading(c) && !isAnnexeSpot(c)),
+    usable.filter((c) => !isAnnexeSpot(c) && inWindow(c)),
+    usable.filter((c) => !isAnnexeSpot(c)),
+    usable
+  ];
+  for (let t = 0; t < tiers.length; t++) {
+    const pool = tiers[t];
+    if (!pool.length) continue;
+    if (t === 0) {
+      pool.sort((a, b) => (Number(inWindow(b)) - Number(inWindow(a))) || (a.page - b.page) || (b.score - a.score) || (a.index - b.index));
+    } else {
+      pool.sort((a, b) => (b.score - a.score) || (a.index - b.index));
     }
-    pool.sort((a, b) => {
-      if (printed !== null) {
-        const d = Math.abs(a.page - printed) - Math.abs(b.page - printed);
-        if (d) return d;
-      }
-      return (b.score - a.score) || (a.index - b.index);
-    });
     const c = pool[0];
-    return { score: c.score, index: c.index, page: c.page, inText: true };
-  }
-
-  // 2) Repli point 27 : première autre occurrence, exacte d'abord.
-  usable.sort((a, b) => (b.score - a.score) || (a.index - b.index));
-  if (usable.length) {
-    const c = usable[0];
     return { score: c.score, index: c.index, page: c.page, inText: true };
   }
   return null;
@@ -6186,7 +6252,10 @@ function searchDocs() {
     ? ranked.map(({ doc, matches }) => matches.map((match) => {
         let excerptHtml = '';
         if (match.inText && doc.text) {
-          const start = Math.max(0, match.index - 80), end = Math.min(doc.text.length, match.index + 220);
+          const start = Math.max(0, match.index - 80);
+          let end = Math.min(doc.text.length, match.index + 220);
+          // Point 33 : compléter l'entrée de sommaire coupée par la fenêtre.
+          end = completeSommaireEntryEnd(doc.text, start, end);
           const rawExcerpt = doc.text.slice(start, end);
           const tocHtml = renderSommaireExcerpt(rawExcerpt, terms);
           excerptHtml = tocHtml
