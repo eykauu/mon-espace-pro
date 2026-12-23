@@ -1932,17 +1932,23 @@ window.setPlanZoom = (delta) => {
   if (!currentPlanId) return;
   planZoomPct = Math.min(200, Math.max(75, planZoomPct + Number(delta || 0)));
   applyPlanZoom();
+  schedulePlanRerender();
 };
 
 window.resetPlanZoom = () => {
   if (!currentPlanId) return;
   planZoomPct = 100;
   applyPlanZoom();
+  schedulePlanRerender();
 };
 
 function cropCanvasWhiteSpace(sourceCanvas, pad = 16) {
   const { width, height } = sourceCanvas;
   if (!width || !height) return sourceCanvas;
+  // Zone utile exprimée en fractions de la page pleine : permet de
+  // réappliquer le même rognage lors des re-rendus HD (zoom) sans
+  // rescanner les pixels à chaque fois.
+  sourceCanvas.__cropFrac = { fx: 0, fy: 0, fw: 1, fh: 1 };
   const srcCtx = sourceCanvas.getContext('2d', { willReadFrequently: true });
   const { data } = srcCtx.getImageData(0, 0, width, height);
 
@@ -2033,6 +2039,7 @@ function cropCanvasWhiteSpace(sourceCanvas, pad = 16) {
   outCanvas.height = cropH;
   const outCtx = outCanvas.getContext('2d');
   outCtx.drawImage(sourceCanvas, cropX, cropY, cropW, cropH, 0, 0, cropW, cropH);
+  outCanvas.__cropFrac = { fx: cropX / width, fy: cropY / height, fw: cropW / width, fh: cropH / height };
   return outCanvas;
 }
 
@@ -2048,6 +2055,7 @@ function getLatestUploadedPlanning() {
 
 function resetPlanViewer() {
   planLoadSeq++;
+  destroyPlanPdfDoc();
   currentPlanId = null;
   if ($('planViewer')) $('planViewer').classList.add('hidden');
   if ($('planViewerContent')) $('planViewerContent').innerHTML = '';
@@ -2059,6 +2067,7 @@ function resetPlanViewer() {
 
 function showEmptyPlanViewerForWeek(weekStartIso) {
   planLoadSeq++;
+  destroyPlanPdfDoc();
   currentPlanId = null;
   if (currentPlanPdfUrl) {
     URL.revokeObjectURL(currentPlanPdfUrl);
@@ -2245,6 +2254,130 @@ function enablePlanPan(wrap) {
   wrap.addEventListener('lostpointercapture', stopDrag);
 }
 
+/* =========================================
+   RENDU PLANNING HD — chaque page est rendue à la résolution réelle
+   d'affichage (largeur affichée × devicePixelRatio × zoom), sur tous
+   les écrans, et re-rendue quand le zoom augmente, au lieu d'étirer
+   un canvas basse résolution (cause de l'ancien flou : facteur
+   plafonné à 1,5/2 quel que soit l'écran, et simple étirement CSS
+   au zoom). Plafonds mémoire (iOS) : 4096 px par côté — limite dure
+   des canvas Safari — et 6 Mpx par page (≈ 24 Mo par canvas) ; le
+   besoin réel d'un planning A4 paysage reste très en dessous
+   (≈ 0,9 Mpx sur iPhone à 100 %, ≈ 3,7 Mpx au zoom 200 %).
+   ========================================= */
+const PLAN_MAX_CANVAS_SIDE = 4096;
+const PLAN_MAX_CANVAS_PIXELS = 6000000;
+let planPdfDoc = null;      // document PDF conservé pour les re-rendus au zoom
+let planPageCrops = [];     // zone utile de chaque page (fractions de la page pleine)
+let planRenderFactor = 0;   // facteur de netteté du rendu actuellement affiché
+let planRerenderTimer = null;
+
+function planTargetFactor() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 3);
+  const zoom = Math.max(0.5, (planZoomPct || 100) / 100);
+  return Math.max(1.25, dpr) * zoom;
+}
+
+function planViewportFor(page, containerWidth, factor) {
+  const base = page.getViewport({ scale: 1 });
+  let scale = (containerWidth / base.width) * factor;
+  let viewport = page.getViewport({ scale });
+  const over = Math.max(
+    viewport.width / PLAN_MAX_CANVAS_SIDE,
+    viewport.height / PLAN_MAX_CANVAS_SIDE,
+    Math.sqrt((viewport.width * viewport.height) / PLAN_MAX_CANVAS_PIXELS)
+  );
+  if (over > 1) {
+    scale /= over;
+    viewport = page.getViewport({ scale });
+  }
+  return viewport;
+}
+
+function applyPlanCropFrac(sourceCanvas, frac) {
+  if (!frac || (frac.fx === 0 && frac.fy === 0 && frac.fw === 1 && frac.fh === 1)) return sourceCanvas;
+  const cropW = Math.max(1, Math.round(sourceCanvas.width * frac.fw));
+  const cropH = Math.max(1, Math.round(sourceCanvas.height * frac.fh));
+  const out = document.createElement('canvas');
+  out.width = cropW;
+  out.height = cropH;
+  out.getContext('2d').drawImage(
+    sourceCanvas,
+    Math.round(sourceCanvas.width * frac.fx), Math.round(sourceCanvas.height * frac.fy), cropW, cropH,
+    0, 0, cropW, cropH
+  );
+  return out;
+}
+
+async function renderPlanPages(wrap, seq, withCrop) {
+  const pdf = planPdfDoc;
+  if (!pdf) return;
+  const containerWidth = Math.max(320, ($('planViewerContent')?.clientWidth || 800) - 8);
+  for (let p = 1; p <= pdf.numPages; p++) {
+    const page = await pdf.getPage(p);
+    if (seq !== planLoadSeq || planPdfDoc !== pdf) return;
+    const viewport = planViewportFor(page, containerWidth, planRenderFactor);
+    const tempCanvas = document.createElement('canvas');
+    tempCanvas.width = Math.round(viewport.width);
+    tempCanvas.height = Math.round(viewport.height);
+    const ctx = tempCanvas.getContext('2d', { alpha: false });
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    await page.render({ canvasContext: ctx, viewport, intent: 'display' }).promise;
+    if (seq !== planLoadSeq || planPdfDoc !== pdf) return;
+    let finalCanvas;
+    if (withCrop) {
+      finalCanvas = cropCanvasWhiteSpace(tempCanvas, 16);
+      planPageCrops[p - 1] = finalCanvas.__cropFrac || { fx: 0, fy: 0, fw: 1, fh: 1 };
+    } else {
+      finalCanvas = applyPlanCropFrac(tempCanvas, planPageCrops[p - 1]);
+    }
+    finalCanvas.className = 'plan-page-canvas';
+    wrap.appendChild(finalCanvas);
+  }
+}
+
+function destroyPlanPdfDoc() {
+  if (planRerenderTimer) { clearTimeout(planRerenderTimer); planRerenderTimer = null; }
+  if (planPdfDoc) { planPdfDoc.destroy().catch(() => {}); planPdfDoc = null; }
+  planPageCrops = [];
+  planRenderFactor = 0;
+}
+
+// Après un changement de zoom, applyPlanZoom étire le canvas existant
+// (retour visuel immédiat), puis on re-rend les pages à la résolution
+// du nouveau niveau de zoom pour retrouver la netteté.
+function schedulePlanRerender() {
+  if (!planPdfDoc || !currentPlanId) return;
+  if (planRerenderTimer) clearTimeout(planRerenderTimer);
+  planRerenderTimer = setTimeout(async () => {
+    planRerenderTimer = null;
+    if (!planPdfDoc || !planRenderFactor) return;
+    const target = planTargetFactor();
+    if (Math.abs(target - planRenderFactor) / planRenderFactor < 0.05) return;
+    const seq = planLoadSeq;
+    const oldWrap = document.querySelector('#planViewerContent .plan-canvas-wrap');
+    if (!oldWrap) return;
+    const prevScrollTop = oldWrap.scrollTop;
+    const prevScrollLeft = oldWrap.scrollLeft;
+    planRenderFactor = target;
+    const wrap = document.createElement('div');
+    wrap.className = 'plan-canvas-wrap';
+    enablePlanPan(wrap);
+    try {
+      await renderPlanPages(wrap, seq, false);
+    } catch (err) {
+      console.error(err);
+      return;
+    }
+    if (seq !== planLoadSeq || !planPdfDoc) return;
+    $('planViewerContent').replaceChildren(wrap);
+    wrap.scrollTop = prevScrollTop;
+    wrap.scrollLeft = prevScrollLeft;
+    applyPlanZoom();
+  }, 250);
+}
+
 window.openPlanPdf = async (id, options = {}) => {
   const { scroll = true, fromWeekNav = false } = options;
   const plan = sharedPlannings.find((x) => x.id === id);
@@ -2287,49 +2420,24 @@ window.openPlanPdf = async (id, options = {}) => {
       return;
     }
 
-    const pdf = await loadPdfDocument(file);
-    try {
-      if (seq !== planLoadSeq) return;
+    destroyPlanPdfDoc();
+    planPdfDoc = await loadPdfDocument(file);
+    if (seq !== planLoadSeq) { destroyPlanPdfDoc(); return; }
 
-      const wrap = document.createElement('div');
-      wrap.className = 'plan-canvas-wrap';
-      enablePlanPan(wrap);
+    const wrap = document.createElement('div');
+    wrap.className = 'plan-canvas-wrap';
+    enablePlanPan(wrap);
 
-      const containerWidth = Math.max(320, ($('planViewerContent')?.clientWidth || 800) - 8);
-      // §8.3 : plafond mémoire — échelle réduite sur les gros plannings
-      // (toutes les pages en canvas pleine résolution tuaient l'onglet iOS).
-      const scaleFactor = Math.min(pdf.numPages > 4 ? 1.5 : 2, Math.max(1.25, (window.devicePixelRatio || 1) * 1.25));
+    planRenderFactor = planTargetFactor();
+    await renderPlanPages(wrap, seq, true);
+    if (seq !== planLoadSeq) return;
 
-      for (let p = 1; p <= pdf.numPages; p++) {
-        const page = await pdf.getPage(p);
-        if (seq !== planLoadSeq) return;
-        const baseViewport = page.getViewport({ scale: 1 });
-        const fitScale = (containerWidth / baseViewport.width) * scaleFactor;
-        const viewport = page.getViewport({ scale: fitScale });
-
-        const tempCanvas = document.createElement('canvas');
-        tempCanvas.width = Math.round(viewport.width);
-        tempCanvas.height = Math.round(viewport.height);
-
-        const ctx = tempCanvas.getContext('2d', { alpha: false });
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'high';
-        await page.render({ canvasContext: ctx, viewport, intent: 'display' }).promise;
-        if (seq !== planLoadSeq) return;
-
-        const croppedCanvas = cropCanvasWhiteSpace(tempCanvas, 16);
-        croppedCanvas.className = 'plan-page-canvas';
-        wrap.appendChild(croppedCanvas);
-      }
-
-      $('planViewerTitle').textContent = `${label} — ${plan.fileName || ''}`;
-      $('planViewerContent').replaceChildren(wrap);
-      applyPlanZoom();
-    } finally {
-      await pdf.destroy().catch(() => {});
-    }
+    $('planViewerTitle').textContent = `${label} — ${plan.fileName || ''}`;
+    $('planViewerContent').replaceChildren(wrap);
+    applyPlanZoom();
   } catch (err) {
     if (seq !== planLoadSeq) return;
+    destroyPlanPdfDoc();
     console.error(err);
     $('planViewerContent').innerHTML = `<div class="empty">Erreur lors du chargement : ${esc(err.message || err)}</div>`;
   }
