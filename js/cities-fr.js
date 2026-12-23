@@ -591,6 +591,24 @@ function reconstructSlantedLines(slantedItems) {
   }).filter(Boolean);
 }
 
+// Spécificité des plannings (Maxime, 2026-12-23) : sur les plannings de
+// l'entreprise, le chantier libellé « Gretz » est en réalité le chantier
+// de Troyes — pour toutes les personnes concernées. Cet alias ne
+// s'applique QU'aux noms de chantier extraits d'un planning (fonction
+// parseUserSitesFromPlanningFile ci-dessous) : la correspondance
+// générale des communes n'est pas modifiée, Gretz et
+// Gretz-Armainvilliers restent des communes reconnues partout ailleurs.
+// Clé = nom résolu normalisé (normCityStr), valeur = nom à afficher.
+const PLANNING_SITE_CITY_ALIASES = new Map([
+  ['gretz', 'Troyes'],
+  ['gretz armainvilliers', 'Troyes']
+]);
+
+function planningSiteCityAlias(city) {
+  if (!city) return '';
+  return PLANNING_SITE_CITY_ALIASES.get(normCityStr(city)) || city;
+}
+
 async function parseUserSitesFromPlanningFile(file, userTokens) {
   if (!file || !userTokens || !userTokens.length || !window.pdfjsLib) return null;
 
@@ -798,6 +816,12 @@ async function parseUserSitesFromPlanningFile(file, userTokens) {
             }
           }
         }
+
+        // Spécificité planning « Gretz » → Troyes (Maxime, 2026-12-23) :
+        // appliquée ici, sur la ville issue du planning, avant le calcul
+        // du libellé — elle couvre donc tous les affichages alimentés
+        // par cette extraction (accueil, déplacements, pointages).
+        city = planningSiteCityAlias(city);
 
         // 3. Numéro de chantier à 3 chiffres (repli si aucune ville n'est écrite)
         const code3 = extractSiteCode3(slantedLines);
