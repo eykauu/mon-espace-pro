@@ -935,6 +935,7 @@ function applyRoleUI() {
   if ($('docAdminCard')) $('docAdminCard').classList.toggle('hidden', !admin);
   if ($('deleteAllDocsBtn')) $('deleteAllDocsBtn').classList.toggle('hidden', !admin);
   if ($('adminInvitesCard')) $('adminInvitesCard').classList.toggle('hidden', !admin);
+  if ($('backupCard')) $('backupCard').classList.toggle('hidden', !admin);
 }
 
 /* =========================================
@@ -7056,6 +7057,7 @@ async function decryptBackupJson(pkg, password) {
 }
 
 on('exportBtn', 'click', async () => {
+  if (!isAdmin()) { alert('Réservé à l’administrateur.'); return; }
   const btn = $('exportBtn');
   const oldLabel = btn ? btn.textContent : '';
   try {
@@ -7217,6 +7219,7 @@ function importEntryDedupKey(x) {
 on('importFile', 'change', async (e) => {
   const f = e.target.files[0];
   if (!f) return;
+  if (!isAdmin()) { alert('Réservé à l’administrateur.'); e.target.value = ''; return; }
   try {
     let data = JSON.parse(await f.text());
     // §1.6 : sauvegarde chiffrée → demander le mot de passe.
