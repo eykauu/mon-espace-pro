@@ -5978,28 +5978,104 @@ function findBestMatch(doc, q, terms) {
 // Point 27 : second passage du même document, sur une page DIFFÉRENTE du match
 // principal — pour qu'une recherche propose le sommaire ET le passage direct
 // dans le corps du texte (avant, seul le meilleur match était affiché).
+// Point 29 : cette deuxième proposition doit viser le DÉBUT DU CHAPITRE, pas
+// une simple mention au passage. Le sommaire donne la cible : sa ligne se
+// termine par des pointillés suivis du numéro de page IMPRIMÉ du chapitre.
+// On privilégie donc l'occurrence en position de titre — le texte extrait
+// tient sur une « ligne » par page ([Page N] …), donc un titre de chapitre
+// est en début de page, éventuellement précédé de son numéro de section
+// (« 7.6. »), et jamais suivi de pointillés de sommaire — la plus proche de
+// la page imprimée (décalage imprimé/extrait plausible : page de garde et
+// sommaire décalent souvent de 1 à 3). À défaut de titre : repli point 27
+// (première autre occurrence). Les lignes de type sommaire (pointillés +
+// numéro) sont exclues dans tous les cas pour cette deuxième proposition.
 function findAdditionalMatch(doc, q, terms, first) {
   if (!first || !first.inText) return null;
   const text = doc.text || '', norm = normalizeText(text);
 
-  // 1) Première autre occurrence exacte située sur une autre page.
+  // Bloc (« ligne ») contenant un index : la page entière du texte extrait.
+  const blockOf = (idx) => {
+    const start = norm.lastIndexOf('\n', Math.max(0, idx - 1)) + 1;
+    let end = norm.indexOf('\n', idx);
+    if (end === -1) end = norm.length;
+    return { start, end };
+  };
+  // Pointillés de sommaire (points éventuellement espacés) + numéro imprimé.
+  const leaderRe = /(?:\.\s*){3,}\s*(\d{1,3})\b/;
+
+  // Numéro de page imprimé visé par la ligne de sommaire du match principal.
+  let printed = null;
+  {
+    const b = blockOf(first.index);
+    const m = norm.slice(first.index, b.end).match(leaderRe);
+    if (m) printed = Number(m[1]);
+  }
+  // L'occurrence est-elle sur une ligne de sommaire (pointillés + numéro
+  // juste après elle) ?
+  const isSommaireSpot = (idx) => leaderRe.test(norm.slice(idx, idx + q.length + 60));
+  // L'occurrence est-elle en position de titre : début de page, précédée au
+  // plus de son numéro de section (« 7.6. ») ?
+  const isTitleSpot = (idx) => {
+    const b = blockOf(idx);
+    const before = norm.slice(b.start, idx).replace(/^\[page \d+\]\s*/, '');
+    return /^\s*(\d+(\.\d+)*\.?)?\s*$/.test(before);
+  };
+
+  // Toutes les occurrences pertinentes situées sur une autre page.
+  const cands = [];
   let pos = 0;
   while ((pos = norm.indexOf(q, pos)) !== -1) {
     const page = getPageNumber(text, pos);
-    if (page !== first.page) return { score: 3, index: pos, page, inText: true };
+    if (page !== first.page) cands.push({ score: 3, index: pos, start: pos, page });
     pos += Math.max(1, q.length);
   }
-
-  // 2) Sinon : première fenêtre (ancre + tous les termes) sur une autre page.
   const anchor = terms.find((t) => /\d/.test(t)) || terms.slice().sort((a, b) => b.length - a.length)[0];
   pos = 0;
   while (anchor && (pos = norm.indexOf(anchor, pos)) !== -1) {
-    const win = norm.slice(Math.max(0, pos - 150), pos + anchor.length + 150);
+    const winStart = Math.max(0, pos - 150), winEnd = pos + anchor.length + 150;
+    const win = norm.slice(winStart, winEnd);
     if (terms.every((t) => win.includes(t))) {
       const page = getPageNumber(text, pos);
-      if (page !== first.page) return { score: 2, index: pos, page, inText: true };
+      if (page !== first.page && !cands.some((c) => c.index === pos)) {
+        // Début estimé de l'expression dans la fenêtre : premier terme venu.
+        let start = pos;
+        for (const t of terms) {
+          const ti = norm.indexOf(t, winStart);
+          if (ti !== -1 && ti < winEnd && ti < start) start = ti;
+        }
+        cands.push({ score: 2, index: pos, start, page });
+      }
     }
     pos += anchor.length;
+  }
+
+  const usable = cands.filter((c) => !isSommaireSpot(c.start));
+
+  // 1) Occurrence-titre : la plus proche de la page imprimée si le sommaire
+  //    en donne une (décalage plausible -1..+5), sinon la première venue.
+  const titles = usable.filter((c) => isTitleSpot(c.start));
+  if (titles.length) {
+    let pool = titles;
+    if (printed !== null) {
+      const near = titles.filter((c) => c.page - printed >= -1 && c.page - printed <= 5);
+      if (near.length) pool = near;
+    }
+    pool.sort((a, b) => {
+      if (printed !== null) {
+        const d = Math.abs(a.page - printed) - Math.abs(b.page - printed);
+        if (d) return d;
+      }
+      return (b.score - a.score) || (a.index - b.index);
+    });
+    const c = pool[0];
+    return { score: c.score, index: c.index, page: c.page, inText: true };
+  }
+
+  // 2) Repli point 27 : première autre occurrence, exacte d'abord.
+  usable.sort((a, b) => (b.score - a.score) || (a.index - b.index));
+  if (usable.length) {
+    const c = usable[0];
+    return { score: c.score, index: c.index, page: c.page, inText: true };
   }
   return null;
 }
