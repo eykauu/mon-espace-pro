@@ -221,6 +221,15 @@ async function updateItem(id, partial) {
   await userItemsRef().doc(String(id)).set(data, { merge: true });
 }
 
+// Point 40 (§2.1) : écriture COMPLÈTE sans fusion — lors d'une
+// migration d'ID (relogement d'un pointage déplacé), le document
+// cible ne doit conserver aucun champ résiduel de l'ancien occupant.
+async function replaceItem(id, data) {
+  const payload = { ...data };
+  delete payload.id;
+  await userItemsRef().doc(String(id)).set(payload);
+}
+
 async function deleteItem(id) {
   await userItemsRef().doc(String(id)).delete();
 }
@@ -519,7 +528,15 @@ function sharedDocsRef() {
 
 async function getSharedDocs() {
   const snap = await sharedDocsRef().orderBy('createdAt', 'desc').get();
-  return snap.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
+  // Point 40 (§2.2a) : les documents publiés avant le point 38 peuvent
+  // encore stocker un texte en NFD — normalisation NFC à la lecture,
+  // pour que les index de recherche restent alignés sur le texte
+  // découpé (même protection que la NFC à l'extraction, point 38).
+  return snap.docs.map((doc) => {
+    const data = { id: doc.id, ...doc.data() };
+    if (typeof data.text === 'string') data.text = data.text.normalize('NFC');
+    return data;
+  });
 }
 
 async function publishSharedDoc({ type, ref, title, keys, text, pages, file }) {
@@ -845,7 +862,17 @@ async function migrateLocalPrivateFilesToCloud(validItemIds = null) {
   let idbKeys = [];
   try { idbKeys = await listLocalFileKeys(); } catch (err) { idbKeys = []; }
   const indexKeys = new Set(scan.map((e) => String(e?.key || '')));
-  const missingKeys = idbKeys.filter((k) => k && !indexKeys.has(k));
+  // Point 40 (§3.1) : les clés d'un AUTRE compte (u_<autreUid>_*) et
+  // les clés partagées (shared_*) ne doivent pas déclencher la
+  // relecture complète des Blob à chaque démarrage — elles ne seront
+  // jamais dans l'index du compte actif, donc « manquantes » en
+  // permanence, et listLocalFiles() rechargeait tout, pour rien.
+  const missingKeys = idbKeys.filter((k) => {
+    if (!k || indexKeys.has(k)) return false;
+    if (k.startsWith('shared_')) return false;
+    if (k.startsWith('u_') && !(uid && k.startsWith(`u_${uid}_`))) return false;
+    return true;
+  });
   if (!scan.length || missingKeys.length) {
     legacyFiles = await listLocalFiles();
     const known = new Set(indexKeys);

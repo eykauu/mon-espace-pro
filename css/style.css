@@ -1283,6 +1283,10 @@ details.drawer-box[open] > summary.drawer-summary > span:first-child::before {
    gardait son fond sombre d'origine — le € en #43536a y était illisible.
    Fond clair assorti à la rangée : le € redevient lisible. */
 .dep-week-row.dep-week-current .dep-cost-input { background: #e8edf3; border-color: #c3cedd; color: #172334; }
+/* Point 40 (§4.1) : même finition pour le menu déroulant de statut,
+   juste à côté du champ coût — il gardait son fond sombre sur la
+   rangée blanche, contrairement au champ coût corrigé au point 34. */
+.dep-week-row.dep-week-current .dep-status-select { background: #e8edf3; border-color: #c3cedd; color: #172334; }
 
 .dep-dot-dep { background: var(--peach); }
 .dep-dot-cp { background: #3b82f6; }
@@ -1340,12 +1344,17 @@ th { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spa
    réutilise .plan-canvas-wrap ; on neutralise le curseur « grab » (pas de
    déplacement à la souris ici) et chaque page est précédée d'un libellé. */
 .doc-canvas-wrap { cursor: auto; }
-/* Point 34 (C7) : emplacement réservé d'une page — sa hauteur exacte est
-   posée en ligne dès l'ouverture, pour que le défilement et les ancres
-   soient justes avant même le rendu du canvas ; le canvas rendu remplit
-   ensuite exactement l'emplacement. */
+/* Point 34 (C7) : emplacement réservé d'une page — ses proportions
+   exactes sont posées dès l'ouverture, pour que le défilement et les
+   ancres soient justes avant même le rendu du canvas ; le canvas
+   rendu remplit ensuite exactement l'emplacement.
+   Point 40 (§2.3) : l'emplacement porte un aspect-ratio (posé en
+   ligne dans app.js) au lieu d'une hauteur figée en pixels — à la
+   rotation de l'iPhone ou au redimensionnement de la fenêtre, la
+   hauteur suit la largeur au lieu d'étirer la page ; le canvas est
+   en height:auto (son ratio propre fait foi). */
 .doc-page-slot { width: 100%; flex-shrink: 0; }
-.doc-page-slot .plan-page-canvas { display: block; width: 100%; height: 100%; box-sizing: border-box; }
+.doc-page-slot .plan-page-canvas { display: block; width: 100%; height: auto; box-sizing: border-box; }
 .doc-page-label {
   font-size: 11.5px;
   font-weight: 600;
@@ -1752,6 +1761,14 @@ footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: c
   .cal-grid.cal-week-grid .cal-num { width: auto; margin-right: 6px; font-size: 14px; gap: 6px; }
   .cal-grid.cal-week-grid .cal-badge { width: auto; font-size: 11.5px; padding: 4px 8px; }
 
+  /* Point 39 (Maxime) : dans l'agenda de l'accueil, le badge
+     « Congé payé » reprend le bleu « Congé payé » de la légende des
+     Déplacements (statut cp : fond rgba(59,130,246,0.30), accent
+     #3b82f6) au lieu du pêche d'origine, trop proche des badges
+     GD/Repas. Texte bleu clair lisible sur ce fond. iPhone
+     uniquement (bloc 768) : le PC garde le pêche. */
+  .cat-conge { background: rgba(59, 130, 246, 0.30); color: #bcd7ff; }
+
   .cal-selected-bar { padding: 12px 14px; gap: 10px; }
   .cal-selected-bar .actions, #calPointBtn { width: 100%; }
 
@@ -1802,16 +1819,6 @@ footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: c
   .symbol27 { width: 36px; height: 36px; font-size: 17px; border-radius: 11px; }
   .identity27 strong { font-size: 14.5px; }
   .head27 .actions button { min-height: 36px; min-width: 36px; padding: 6px 10px; }
-  .details27 { grid-template-columns: 1fr 1fr; gap: 10px; padding: 10px 12px; margin: 10px 0; }
-  .details27 strong { font-size: 14.5px; }
-  .details27 .gain27 {
-    grid-column: 1 / -1;
-    padding-top: 8px;
-    border-top: 1px solid var(--border);
-    display: flex;
-    justify-content: space-between;
-    align-items: baseline;
-  }
 
   /* --- Salaires & KPI en grille 2x2 --- */
   .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
@@ -2006,10 +2013,11 @@ footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: c
   #panel-compare .row > button { width: 100%; }
 
   /* Point 4 : suivi prévisionnel — champ mois contenu dans la carte et centré.
-     (L'alignement du champ est regroupé avec son recadrage plus bas —
-     point 34 (D13), suppression du doublon .field:has(> #salaryMonth).) */
+     Point 40 (§4.1) : déclaration UNIQUE de #salaryMonth dans ce bloc
+     (le doublon plus bas ne conserve que #cmpMonth) ; la marge du
+     pseudo vaut 0 auto, comme le décidait la seconde déclaration. */
   #salaryMonth { width: 100%; min-width: 0; max-width: 100%; text-align: center; }
-  #salaryMonth::-webkit-date-and-time-value { margin: 0; text-align: center; }
+  #salaryMonth::-webkit-date-and-time-value { margin: 0 auto; text-align: center; }
 
   /* C. Rangées de boutons sur UNE ligne (points 1 et 11) :
      plannings partagés et bulletins de paie. */
@@ -2059,12 +2067,9 @@ footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: c
      dans la partie Déplacements, plus haut dans ce fichier. */
 
   /* G. Point 6 : Bibliothèque technique — « Documents publiés » avant
-     « Publication administrateur ». Depuis le point 35, la même inversion
-     vaut aussi sur PC : les règles du CSS de base (voir « Point 35 » plus
-     haut) portent les mêmes valeurs ; celles-ci restent pour mémoire. */
-  #docs { display: flex; flex-direction: column; }
-  #docs > .card:has(#docList) { order: 4; }
-  #docAdminCard { order: 5; }
+     « Publication administrateur ». Depuis le point 35, les règles du
+     CSS de base portent l'inversion pour les deux écrans ; les copies
+     qui figuraient ici ont été supprimées (point 40, §4.1). */
 
   /* ===== LOT 2 IPHONE 2026-12-23 (lot « calendrier », 16 demandes) ===== */
 
@@ -2142,8 +2147,7 @@ footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: c
      annulait son max-width d'origine) ; la valeur du mois est centrée via
      le pseudo (marges auto), ce que text-align seul ne fait pas sous iOS. */
   .field:has(> #salaryMonth) { max-width: 240px !important; margin-inline: auto; align-items: center; }
-  #salaryMonth, #cmpMonth { text-align: center; }
-  #salaryMonth::-webkit-date-and-time-value,
+  #cmpMonth { text-align: center; }
   #cmpMonth::-webkit-date-and-time-value { margin: 0 auto; text-align: center; }
 
   /* Point 5 : historique des pointages — la ligne d'identité (type de
@@ -2153,14 +2157,21 @@ footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: c
   /* Point 6 : les trois cases « Heures déduites / Retenue employeur /
      Impact net » des cartes d'absence sur UNE ligne en 3 colonnes
      (le bloc mobile ≤680 px les empilait en 1 colonne). */
-  .details27 { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 10px; }
+  .details27 { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 10px; margin: 10px 0; }
   .details27 small { font-size: 10px; line-height: 1.3; }
   .details27 strong { font-size: 14px; }
   /* Point 34 (D12) : en 3 colonnes, la case « gain » redevient une case
-     normale — la règle « pleine largeur » ci-dessus (pensée pour le
+     normale — l'ancienne règle « pleine largeur » (pensée pour le
      2 colonnes) la faisait passer sous les 2 premières cases en
-     laissant un vide à droite sur les pointages travaillés. */
-  .details27 .gain27 { grid-column: auto; display: block; padding-top: 0; border-top: 0; }
+     laissant un vide à droite sur les pointages travaillés.
+     Point 40 (§4.1) : fusion des doublons .details27 du bloc 768 —
+     la première déclaration (2 colonnes) et ses règles strong/.gain27
+     ont été supprimées ; margin: 10px 0 est rapatrié dans la règle
+     3 colonnes ci-dessus, et les deux propriétés inertes de
+     l'ancienne règle .gain27 (justify-content, align-items — sans
+     effet sous display:block) sont conservées dans la règle fusionnée
+     pour que les styles calculés restent strictement identiques. */
+  .details27 .gain27 { grid-column: auto; display: block; padding-top: 0; border-top: 0; justify-content: space-between; align-items: baseline; }
 
   /* Point 3 : lignes de détail de paie (cartes « Mes salaires mensuels ») —
      chaque ligne sur UNE ligne : libellé en nowrap (tronqué proprement si

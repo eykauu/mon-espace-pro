@@ -191,7 +191,7 @@ function registerCityName(officialName, override = false) {
   const norm = normCityStr(clean);
   if (!norm || norm.length < 2) return;
   const existing = FRENCH_CITIES_MAP.get(norm);
-  if (existing && existing !== clean && !override) {
+  if (existing && existing !== clean && !override && !BUILTIN_CITY_NORMS.has(norm)) {
     AMBIGUOUS_CITY_NORMS.add(norm);
   }
   if (override || !FRENCH_CITIES_MAP.has(norm)) {
@@ -205,12 +205,23 @@ function registerCityName(officialName, override = false) {
 // donc les occurrences normalisées de la LISTE OFFICIELLE (API ou
 // cache) : dès qu'une forme normalisée y apparaît au moins 2 fois, elle
 // est marquée ambiguë, quel que soit l'ordre d'enregistrement.
+// Point 40 (§1.1) : les formes normalisées des villes de la liste
+// prioritaire intégrée (BUILTIN_FRENCH_CITIES — les villes
+// ferroviaires de Maxime) ne doivent JAMAIS être marquées ambiguës.
+// Le comptage des homonymes du point 38 marquait aussi Valence,
+// Saint-Denis, Bailleul, Saint-Omer… (qui partagent leur nom avec
+// des villages), et matchFrenchCityInText les rejetait ensuite :
+// les noms de chantier de ces villes disparaissaient.
+const BUILTIN_CITY_NORMS = new Set(
+  BUILTIN_FRENCH_CITIES.map((c) => normCityStr(String(c || '').trim())).filter((n) => n && n.length >= 2)
+);
+
 function registerOfficialCityNames(names) {
   const seenInApi = new Set();
   for (const nom of names) {
     const norm = normCityStr(String(nom || '').trim());
     if (norm && norm.length >= 2) {
-      if (seenInApi.has(norm)) AMBIGUOUS_CITY_NORMS.add(norm);
+      if (seenInApi.has(norm) && !BUILTIN_CITY_NORMS.has(norm)) AMBIGUOUS_CITY_NORMS.add(norm);
       else seenInApi.add(norm);
     }
     registerCityName(nom, false);

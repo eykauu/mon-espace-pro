@@ -1316,20 +1316,90 @@ function findTimeByDate(dateStr, excludeId = null) {
 // time_<ancienne date> alors que son champ date a changé (résidu
 // d'anciennes versions, ou appareil pas encore synchronisé). Écrire sous
 // l'id déterministe d'une date sans vérifier écraserait ce document en
-// silence : on reloge d'abord l'occupant déplacé sous l'id de SA date
-// (récursif borné, en cas de chaîne de déplacements).
-async function relocateDisplacedTimeEntry(occupant, depth = 0) {
-  if (!occupant || depth > 5) return;
-  const targetId = `time_${occupant.date}`;
-  if (!occupant.date || occupant.id === targetId) return;
-  const next = items.find((v) => v.kind === 'time' && v.id === targetId && v.id !== occupant.id);
-  if (next) await relocateDisplacedTimeEntry(next, depth + 1);
-  const data = { ...occupant };
+// silence : on reloge d'abord l'occupant déplacé sous l'id de SA date.
+//
+// Point 40 (§2.1) : relogement réécrit — la version récursive pouvait
+// ÉCRASER un occupant bien placé (id déjà égal à l'id de sa date) et,
+// sur un échange croisé (A à la date de B, B à la date de A), boucler
+// jusqu'à la borne de profondeur puis supprimer le document fraîchement
+// écrit de l'autre. Désormais : on suit la chaîne des déplacements ;
+// un occupant bien placé n'est JAMAIS écrasé ; en cas de blocage ou de
+// cycle, l'occupant concerné est mis à l'abri sous un ID neuf (données
+// intégralement conservées) ; et chaque déménagement se fait en
+// écriture complète (replaceItem, sans fusion), donc sans champ
+// résiduel de l'ancien document.
+async function moveTimeEntryToId(entry, newId) {
+  const data = { ...entry };
   delete data.id;
-  await updateItem(targetId, data);
-  await deleteItem(occupant.id);
-  const idx = items.findIndex((v) => v.id === occupant.id);
-  if (idx >= 0) items[idx] = { ...occupant, id: targetId };
+  await replaceItem(newId, data);
+  const oldId = entry.id;
+  if (oldId !== newId) await deleteItem(oldId);
+  const idx = items.findIndex((v) => v.id === oldId);
+  if (idx >= 0) items[idx] = { ...entry, id: newId };
+  entry.id = newId;
+}
+
+// Met un pointage déplacé à l'abri sous un ID neuf (saveItem attribue
+// un nouvel ID), supprime son ancien document et met la mémoire à
+// jour. Utilisé quand sa place déterministe est occupée par un
+// pointage bien placé, ou pour casser un cycle d'échanges croisés.
+async function shelterTimeEntry(entry) {
+  const oldId = entry.id;
+  const data = { ...entry };
+  delete data.id;
+  const newId = await saveItem(data);
+  await deleteItem(oldId);
+  const idx = items.findIndex((v) => v.id === oldId);
+  if (idx >= 0) items[idx] = { ...entry, id: newId };
+  entry.id = newId;
+}
+
+async function relocateDisplacedTimeEntry(occupant) {
+  if (!occupant || !occupant.date) return;
+  if (occupant.id === `time_${occupant.date}`) return;
+  // Chaîne des déplacements : occupant → occupant de sa cible → …
+  // On s'arrête sur une place libre, sur un occupant BIEN PLACÉ
+  // (bloqué : intouchable), ou sur un élément déjà vu (cycle).
+  const chain = [occupant];
+  const seen = new Set([occupant.id]);
+  let cycleEntry = null;
+  for (;;) {
+    const last = chain[chain.length - 1];
+    const tId = `time_${last.date}`;
+    const next = items.find((v) => v.kind === 'time' && v.id === tId && v.id !== last.id);
+    if (!next) break;
+    if (seen.has(next.id)) { cycleEntry = next; break; }
+    if (next.date && `time_${next.date}` === next.id) break; // bien placé : on ne le touchera pas
+    seen.add(next.id);
+    chain.push(next);
+  }
+  // Cycle : on met l'élément qui boucle à l'abri pour libérer sa place.
+  if (cycleEntry) await shelterTimeEntry(cycleEntry);
+  // Dépilement en ordre inverse : la cible de chacun s'est libérée
+  // (son occupant a déménagé, ou a été mis à l'abri). Un élément dont
+  // la cible reste occupée (occupant bien placé) n'est pas touché.
+  const deferred = [];
+  for (let i = chain.length - 1; i >= 0; i--) {
+    const e = chain[i];
+    if (cycleEntry && e === cycleEntry) { deferred.push(e); continue; }
+    const tId = `time_${e.date}`;
+    if (e.id === tId) continue;
+    const holder = items.find((v) => v.kind === 'time' && v.id === tId && v.id !== e.id);
+    if (!holder) await moveTimeEntryToId(e, tId);
+  }
+  for (const e of deferred) {
+    const tId = `time_${e.date}`;
+    if (e.id === tId) continue;
+    const holder = items.find((v) => v.kind === 'time' && v.id === tId && v.id !== e.id);
+    if (!holder) await moveTimeEntryToId(e, tId);
+  }
+  // Si l'occupant de départ n'a toujours pas pu rejoindre sa place
+  // (un pointage bien placé est dessus), on le met à l'abri : son
+  // ancien ID est libéré et ses données sont intégralement conservées.
+  if (occupant.id !== `time_${occupant.date}`) {
+    const holder = items.find((v) => v.kind === 'time' && v.id === `time_${occupant.date}` && v.id !== occupant.id);
+    if (holder) await shelterTimeEntry(occupant);
+  }
 }
 
 // Rend l'id déterministe time_<date> sûr à écrire : reloge un éventuel
@@ -3204,8 +3274,8 @@ window.fillClassicWeek = async () => {
 function syncPointage() {
   const x = pointageData();
   const rate = Number(settings.rate) || 0;
-  $('gdAmount28').textContent = money(settings.gdRate);
-  $('mealAmount28').textContent = money(settings.mealRate);
+  $('gdAmount28').textContent = money(settingOrDefault('gdRate'));
+  $('mealAmount28').textContent = money(settingOrDefault('mealRate'));
   $('dayHours').classList.toggle('hidden', !x.day || x.off);
   $('nightHours').classList.toggle('hidden', x.day || x.off);
   if ($('absenceHours')) $('absenceHours').classList.toggle('hidden', !x.absence);
@@ -4952,6 +5022,12 @@ function renderCibtp() {
       // n'apparaît que si le congé chevauche réellement la frontière
       // du 1er mai (avant, le moindre écart avec le champ `days`
       // l'affichait, même sans aucun chevauchement).
+      // Point 40 (§2.4) : le champ « Jours CIBTP » de l'éditeur
+      // ci-dessous est en lecture seule et initialisé avec CE total
+      // recalculé — avant, il affichait la valeur stockée
+      // (Number(x.days) || 1), laissait l'utilisateur la modifier,
+      // et l'enregistrement ne changeait rien nulle part (le champ
+      // est ignoré des affichages et des totaux).
       const totalDays = exp.length;
       const straddlesExercise = String(x.start || '') < exStart || String(x.end || '') > exEnd;
       const splitNote = straddlesExercise && inExDays !== totalDays ? ` (dont ${inExDays} j sur cet exercice)` : '';
@@ -4970,7 +5046,7 @@ function renderCibtp() {
           <div id="cpEdit_${esc(x.id)}" class="hidden editor27 mt-12">
             <div class="field" style="max-width:170px;"><label>Du</label><input type="date" id="cpEditStart_${esc(x.id)}" value="${esc(x.start)}" onchange="onEditCibtpDatesChange(${jsArg(x.id)})"></div>
             <div class="field" style="max-width:170px;"><label>Au (inclus)</label><input type="date" id="cpEditEnd_${esc(x.id)}" value="${esc(x.end)}" onchange="onEditCibtpDatesChange(${jsArg(x.id)})"></div>
-            <div class="field" style="max-width:140px;"><label>Jours CIBTP</label><input type="number" id="cpEditDays_${esc(x.id)}" min="1" max="365" value="${Number(x.days) || 1}"></div>
+            <div class="field" style="max-width:140px;"><label>Jours CIBTP</label><input type="number" id="cpEditDays_${esc(x.id)}" min="1" max="365" value="${totalDays}" readonly></div>
             <button type="button" class="primary" onclick="saveCibtpLeaveEdit(${jsArg(x.id)})">Enregistrer</button>
             <button type="button" onclick="document.getElementById(${jsArg('cpEdit_' + x.id)}).classList.add('hidden')">Annuler</button>
           </div>
@@ -5096,6 +5172,24 @@ function mergeDepLegacy(det, legacy) {
   }
   return det;
 }
+// Point 40 (§1.2) : après l'écriture réussie sous l'ID déterministe,
+// les ANCIENS documents hérités (ID aléatoire) du même élément doivent
+// être supprimés de Firestore et retirés de la mémoire — sinon ils
+// ressuscitent au rechargement : après le renommage en mémoire, ni le
+// vidage du salaire ni payImport ne connaissent plus leur ID, donc
+// personne ne les supprime jamais, et getDepWeekItem/getDepMonthItem
+// les retrouvent. Les champs hérités ont été fusionnés dans l'objet
+// écrit AVANT cette purge (lecture fusionnée + écriture de l'objet
+// complet dans les handlers), donc rien n'est perdu.
+async function purgeDepLegacyDocs(kind, keyField, keyVal, detId, keepObj) {
+  const others = items.filter((x) => x.kind === kind && x[keyField] === keyVal && x.id !== detId && x !== keepObj && !String(x.id).startsWith('__pending_dep_'));
+  for (const o of others) await deleteItem(o.id).catch(() => {});
+  if (others.length) {
+    const ids = new Set(others.map((o) => o.id));
+    items = items.filter((x) => !ids.has(x.id));
+  }
+}
+
 function getDepWeekItem(weekStart) {
   const all = items.filter((x) => x.kind === 'dep_week' && x.weekStart === weekStart);
   if (!all.length) return null;
@@ -5451,11 +5545,26 @@ window.onDepWeekStatusChange = (weekStart, newStatus) => {
   queueTravelSave(`week:${weekStart}`, async () => {
     // Point 38 (§2.2) : écriture sous l'ID déterministe — updateItem
     // crée le document s'il n'existe pas encore (set + merge).
-    await updateItem(`dep_week_${weekStart}`, payload);
+    // Point 40 (§1.2) : on écrit l'objet COMPLET fusionné (hérité +
+    // nouvelles valeurs), puis on supprime l'ancien document hérité —
+    // avant, seul le payload partait et l'hérité restait en base,
+    // prêt à ressusciter au rechargement.
+    const detId = `dep_week_${weekStart}`;
     const cur = getDepWeekItem(weekStart);
-    if (cur) cur.id = `dep_week_${weekStart}`;
+    const legacyId = cur && cur.id !== detId && !String(cur.id).startsWith('__pending_dep_') ? cur.id : null;
+    const full = cur ? { ...cur } : { ...payload };
+    delete full.id;
+    await updateItem(detId, full);
+    if (cur) cur.id = detId;
+    if (legacyId) await deleteItem(legacyId).catch(() => {});
+    await purgeDepLegacyDocs('dep_week', 'weekStart', weekStart, detId, cur);
   }).catch((err) => {
     console.error(err);
+    // Point 40 (§1.2) : si l'écriture a échoué, l'entrée optimiste
+    // __pending_dep_* ne doit pas rester affichée comme enregistrée
+    // alors qu'elle n'existe pas en base.
+    items = items.filter((x) => x.id !== `__pending_dep_${weekStart}`);
+    updateTravelSummaries(travelYear);
     alert(`Erreur lors de l'enregistrement de la semaine : ${err.message || err}`);
   });
 };
@@ -5477,11 +5586,21 @@ window.onDepWeekCostChange = (weekStart, rawVal) => {
 
   queueTravelSave(`week:${weekStart}`, async () => {
     // Point 38 (§2.2) : ID déterministe, comme pour le statut.
-    await updateItem(`dep_week_${weekStart}`, payload);
+    // Point 40 (§1.2) : objet complet fusionné + suppression de
+    // l'ancien document hérité (voir onDepWeekStatusChange).
+    const detId = `dep_week_${weekStart}`;
     const cur = getDepWeekItem(weekStart);
-    if (cur) cur.id = `dep_week_${weekStart}`;
+    const legacyId = cur && cur.id !== detId && !String(cur.id).startsWith('__pending_dep_') ? cur.id : null;
+    const full = cur ? { ...cur } : { ...payload };
+    delete full.id;
+    await updateItem(detId, full);
+    if (cur) cur.id = detId;
+    if (legacyId) await deleteItem(legacyId).catch(() => {});
+    await purgeDepLegacyDocs('dep_week', 'weekStart', weekStart, detId, cur);
   }).catch((err) => {
     console.error(err);
+    items = items.filter((x) => x.id !== `__pending_dep_${weekStart}`);
+    updateTravelSummaries(travelYear);
     alert(`Erreur lors de l'enregistrement du gîte : ${err.message || err}`);
   });
 };
@@ -5525,10 +5644,20 @@ window.onDepMonthSalaryChange = (ym, rawVal) => {
 
   queueTravelSave(`month:${ym}`, async () => {
     // Point 38 (§2.2) : écriture sous l'ID déterministe dep_month_<ym>.
-    await updateItem(`dep_month_${ym}`, payload);
-    target.id = `dep_month_${ym}`;
+    // Point 40 (§1.2) : objet complet fusionné + suppression de
+    // l'ancien document hérité (voir onDepWeekStatusChange).
+    const detId = `dep_month_${ym}`;
+    const legacyId = target.id !== detId && !String(target.id).startsWith('__pending_dep_') ? target.id : null;
+    const full = { ...target };
+    delete full.id;
+    await updateItem(detId, full);
+    target.id = detId;
+    if (legacyId) await deleteItem(legacyId).catch(() => {});
+    await purgeDepLegacyDocs('dep_month', 'month', ym, detId, target);
   }).catch((err) => {
     console.error(err);
+    items = items.filter((x) => x.id !== `__pending_dep_m_${ym}`);
+    updateTravelSummaries(travelYear);
     alert(`Erreur lors de l'enregistrement du salaire : ${err.message || err}`);
   });
 };
@@ -5793,7 +5922,9 @@ on('docForm', 'submit', async (e) => {
     $('pdfStatus').textContent = `Analyse du PDF "${f.name}" en cours...`;
     const extracted = await extractPdfText(f);
     pages = extracted.pages || 0;
-    text = extracted.text.slice(0, 400000);
+    // Point 40 (§4.2) : plus de tranche à 400 000 — publishSharedDoc
+    // tronque déjà le texte à 300 000 (db.js), elle était sans effet.
+    text = extracted.text;
 
     $('pdfStatus').textContent = 'Publication dans la bibliothèque commune...';
     await publishSharedDoc({
@@ -5845,7 +5976,7 @@ on('importPdfBtn', 'click', async () => {
         ref: meta?.ref || cleanName,
         title: meta?.title || `${cleanName}${pages ? ' (' + pages + ' pages)' : ''}`,
         keys: meta?.keys || '',
-        text: (text || '').slice(0, 400000),
+        text: text || '', // Point 40 (§4.2) : publishSharedDoc tronque déjà à 300 000.
         pages,
         file: f
       });
@@ -6022,13 +6153,21 @@ async function renderSharedDocWithPdfJs(file, pageNum, seq) {
     const scaleFactor = Math.min(totalPages > 4 ? 1.5 : 2, Math.max(1.25, (window.devicePixelRatio || 1) * 1.25));
 
     // Ossature complète d'emblée : pour CHAQUE page, un libellé et un
-    // emplacement réservé à la hauteur exacte de la page affichée. Le
-    // défilement et les ancres « Page N / M » sont donc corrects dès
+    // emplacement réservé aux proportions exactes de la page affichée.
+    // Le défilement et les ancres « Page N / M » sont donc corrects dès
     // l'ouverture, sans rendre toutes les pages en canvas.
     const slots = new Map();
+    // Point 40 (§3.4) : chargement des objets page en parallèle
+    // (Promise.all) plutôt qu'en allers-retours séquentiels — sur une
+    // DTS de 73 pages, l'ossature n'attend plus 73 await successifs
+    // avant le premier affichage. Le dimensionnement reste EXACT page
+    // par page ; la variante « ratio de la page 1 appliqué à tous les
+    // emplacements » est écartée : moins exacte sur les PDF mixtes
+    // portrait/paysage.
+    const pageObjs = await Promise.all(Array.from({ length: totalPages }, (_, i) => pdf.getPage(i + 1)));
+    if (seq !== docLoadSeq) return true;
     for (let p = 1; p <= totalPages; p++) {
-      const page = await pdf.getPage(p);
-      if (seq !== docLoadSeq) return true;
+      const page = pageObjs[p - 1];
       const baseViewport = page.getViewport({ scale: 1 });
       const fitScale = (containerWidth / baseViewport.width) * scaleFactor;
       const label = document.createElement('div');
@@ -6037,7 +6176,11 @@ async function renderSharedDocWithPdfJs(file, pageNum, seq) {
       const slot = document.createElement('div');
       slot.className = 'doc-page-slot';
       slot.dataset.slotPage = String(p);
-      slot.style.height = `${Math.max(40, Math.round(containerWidth * (baseViewport.height / baseViewport.width)))}px`;
+      // Point 40 (§2.3) : aspect-ratio plutôt qu'une hauteur figée en
+      // pixels — à la rotation de l'iPhone ou au redimensionnement
+      // de la fenêtre, la hauteur de l'emplacement suit sa largeur
+      // au lieu d'étirer la page.
+      slot.style.aspectRatio = `${baseViewport.width} / ${baseViewport.height}`;
       wrap.appendChild(label);
       wrap.appendChild(slot);
       slots.set(p, { page, fitScale, slot, canvas: null });
@@ -6509,7 +6652,6 @@ function cleanPdfGlyphs(s) {
 // ligne de classification).
 const EXCERPT_BOILERPLATE_RES = [
   /SNCF\s+Réseau\s+SA/gi,
-  /SNCF\s+RÉSEAU\s+SA/g,
   /\b[A-Z]{2}\d{4,}\s*-\s*/g,
   /Version\s+\d+\s+du\s+\d{2}[-/]\d{2}[-/]\d{4}/gi,
   /\bPage\s+(?:\d+|[ivx]+)\b/gi,
@@ -6530,11 +6672,17 @@ function cleanExcerptHead(rawExcerpt, matchOffset, fullText, absStart) {
   let head = rawExcerpt.slice(0, matchOffset);
   const tail = rawExcerpt.slice(matchOffset);
   head = head.replace(/^\s*\[Page \d+\]\s*/, ' ');
+  // Point 40 (§2.2c) : le mot tronqué se juge et se coupe AVANT le
+  // retrait du boilerplate, sur la tête BRUTE. Après nettoyage, le
+  // premier mot restant pouvait être complet (ex. « 7.6. », juste
+  // après un en-tête supprimé) et se faisait effacer à tort, parce
+  // que le caractère précédent — lu dans le texte brut — appartenait
+  // au mot d'avant l'en-tête.
+  const headLead = head.replace(/^\s+/, '');
+  const truncated = absStart > 0 && /[\p{L}\p{N}]/u.test(fullText.charAt(absStart - 1)) && /^[\p{L}\p{N}]/u.test(headLead);
+  if (truncated) head = headLead.replace(/^\S+\s*/, ' ');
   for (const re of EXCERPT_BOILERPLATE_RES) head = head.replace(re, ' ');
   head = head.replace(/\s+/g, ' ');
-  const headTrim = head.replace(/^\s+/, '');
-  const truncated = absStart > 0 && /[\p{L}\p{N}]/u.test(fullText.charAt(absStart - 1)) && /^[\p{L}\p{N}]/u.test(headTrim);
-  if (truncated) head = headTrim.replace(/^\S+\s*/, ' ');
   return (head + tail).replace(/^\s+/, '');
 }
 
@@ -6550,7 +6698,46 @@ function renderChapterHeadingExcerpt(doc, match, q, terms) {
   const sm = before.match(/(\d+(?:\.\d+)*)\.?\s*$/);
   const titleStart = sm ? pIdx - sm[0].length : pIdx;
   const pm = text.slice(pIdx, pIdx + q.length + 12).match(new RegExp('^' + accentInsensitivePattern(q), 'i'));
-  const titleEnd = pIdx + (pm ? pm[0].length : q.length);
+  // Point 40 (§2.2b) : la fin de l'intitulé n'est plus la fin de la
+  // REQUÊTE — un seul mot cherché (« pédales ») tronquait le titre
+  // (« 7.6. Pédales »), et un match score 2 (pm null) pouvait couper
+  // en plein mot. On part de la fin du match, on la prolonge jusqu'à
+  // la fin du mot en cours, puis mot à mot jusqu'à une frontière
+  // propre : ponctuation forte, début de la sous-section suivante
+  // (« 7.6.1. »…), marqueur de page, ou plafond de longueur.
+  let titleEnd;
+  if (pm) {
+    titleEnd = pIdx + pm[0].length;
+  } else {
+    // Match score 2 : la phrase exacte n'est pas à pIdx — on ancre
+    // la fin sur le terme effectivement présent à pIdx (le plus
+    // long), plutôt que sur la longueur de la requête, qui découpait
+    // le texte à une position arbitraire, possiblement en plein mot.
+    let anchorLen = 0;
+    for (const t of terms) {
+      const tm = text.slice(pIdx, pIdx + t.length + 12).match(new RegExp('^' + accentInsensitivePattern(t), 'i'));
+      if (tm) anchorLen = Math.max(anchorLen, tm[0].length);
+    }
+    titleEnd = pIdx + (anchorLen || q.length);
+  }
+  const wordTail = text.slice(titleEnd, titleEnd + 40).match(/^[\p{L}\p{N}'’-]+/u);
+  if (wordTail) titleEnd += wordTail[0].length;
+  if (/[.!?…]/.test(text.charAt(titleEnd))) {
+    titleEnd += 1;
+  } else {
+    const tokenRe = /\s+(\S+)/g;
+    tokenRe.lastIndex = titleEnd;
+    let m;
+    let guard = 0;
+    while ((m = tokenRe.exec(text)) && guard++ < 12) {
+      const tok = m[1];
+      if (tok === '[Page') break;
+      if (/^\d+(?:\.\d+)*\.?$/.test(tok)) break;
+      titleEnd = tokenRe.lastIndex;
+      if (/[.!?…:;]$/.test(tok)) break;
+      if (titleEnd - titleStart > 90) break;
+    }
+  }
   const title = cleanPdfGlyphs(text.slice(titleStart, titleEnd)).replace(/\s+/g, ' ').trim();
   const body = cleanPdfGlyphs(text.slice(titleEnd, titleEnd + 300)).split('[Page ')[0].replace(/\s+/g, ' ').trim();
   return `<div style="margin:8px 0 0;font-size:14px;"><strong style="color:var(--peach);">[Page ${match.page}]</strong>`
@@ -7573,6 +7760,13 @@ async function deduplicateIdenticalTimeEntries() {
   for (const list of groups.values()) {
     if (list.length <= 1) continue;
     list.sort((a, b) => {
+      // Point 40 (§3.3) : à signature égale, le survivant doit être
+      // l'entrée à l'ID déterministe time_<date> — avant, la
+      // comparaison createdAt || id pouvait garder un vieil ID
+      // aléatoire (un ID commençant par un chiffre passe avant une
+      // date ISO) et envoyer l'entrée déterministe en corbeille.
+      const detDiff = Number(b.id === `time_${b.date}`) - Number(a.id === `time_${a.date}`);
+      if (detDiff !== 0) return detDiff;
       const repDiff = Number(Boolean(b.report29)) - Number(Boolean(a.report29));
       if (repDiff !== 0) return repDiff;
       return String(a.createdAt || a.id || '').localeCompare(String(b.createdAt || b.id || ''));
@@ -7891,6 +8085,35 @@ function validateImportEntry(entry) {
   return e;
 }
 
+// Point 40 (§3.2) : ID déterministe attendu pour un kind donné, ou ''
+// si le kind n'en a pas — sert à normaliser les IDs à l'import : un
+// ancien ID aléatoire restauré redeviendrait un « hérité » que les
+// lectures tolèrent mais qui fausse les écritures suivantes.
+function normalizedImportId(entry) {
+  if (!entry || typeof entry !== 'object') return '';
+  if (entry.kind === 'time' && entry.date) return `time_${entry.date}`;
+  if (entry.kind === 'dep_week' && entry.weekStart) return `dep_week_${entry.weekStart}`;
+  if (entry.kind === 'dep_month' && entry.month) return `dep_month_${entry.month}`;
+  return '';
+}
+
+// Point 40 (§3.2) : les réglages numériques d'une sauvegarde sont
+// validés avant usage — un fichier corrompu ou modifié à la main ne
+// doit pas injecter un taux « abc » ou un coefficient absurde dans
+// les calculs. Hors bornes ou non numérique → valeur par défaut
+// (mêmes bornes que le formulaire Paramètres ; pour netCoef, celles
+// de netCoef() : strictement positif et au plus 1).
+function sanitizeImportedSettings(raw) {
+  const out = { ...DEFAULT_SETTINGS, ...(raw && typeof raw === 'object' ? raw : {}) };
+  for (const k of ['rate', 'nightRate', 'gdRate', 'mealRate']) {
+    const n = Number(out[k]);
+    out[k] = Number.isFinite(n) && n >= 0 && n <= 1000000 ? n : DEFAULT_SETTINGS[k];
+  }
+  const nc = Number(out.netCoef);
+  out.netCoef = Number.isFinite(nc) && nc > 0 && nc <= 1 ? nc : DEFAULT_SETTINGS.netCoef;
+  return out;
+}
+
 function importEntryDedupKey(x) {
   if (!x || typeof x !== 'object' || !x.kind) return '';
   switch (x.kind) {
@@ -7947,15 +8170,23 @@ on('importFile', 'change', async (e) => {
     for (const rawEntry of (data.items || [])) {
       const entry = validateImportEntry(rawEntry);
       if (!entry) { rejectedEntries++; continue; }
+      // Point 40 (§3.2) : normalisation de l'ID déterministe AVANT la
+      // déduplication — la clé métier ne change pas, mais l'entrée
+      // restaurée portera directement le bon ID, et idMap fera suivre
+      // les fichiers privés rattachés à l'ancien ID.
+      const rawId = entry.id ? String(entry.id) : '';
+      const detId = normalizedImportId(entry);
+      if (detId) entry.id = detId;
       const key = importEntryDedupKey(entry);
       const existing = key ? existingByKey.get(key) : null;
       if (existing) {
-        if (entry.id) idMap.set(String(entry.id), String(existing.id));
+        if (rawId) idMap.set(rawId, String(existing.id));
         continue;
       }
       if (key) existingByKey.set(key, entry);
       filteredItems.push(entry);
-      if (entry.id) idMap.set(String(entry.id), String(entry.id));
+      if (rawId) idMap.set(rawId, String(entry.id));
+      else if (entry.id) idMap.set(String(entry.id), String(entry.id));
     }
     if (filteredItems.length) {
       await importItemsBatch(filteredItems, true);
@@ -8022,7 +8253,7 @@ on('importFile', 'change', async (e) => {
       invites = await getInvites().catch(() => invites);
     }
     if (data.settings && typeof data.settings === 'object') {
-      settings = { ...DEFAULT_SETTINGS, ...data.settings };
+      settings = sanitizeImportedSettings(data.settings);
       await saveSettingsToStorage(settings);
       uploadedSigDataUrl = isValidSigDataUrl(settings.savedSignatureDataUrl) ? settings.savedSignatureDataUrl : '';
       sigSource = uploadedSigDataUrl ? 'upload' : 'draw';
