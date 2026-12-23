@@ -1370,6 +1370,16 @@ th { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spa
 #docResults .toc-dots { flex: 1 1 auto; min-width: 16px; border-bottom: 2px dotted rgba(240, 190, 149, 0.35); }
 #docResults .toc-page { flex: 0 0 auto; font-weight: 700; }
 #docResults .toc-tail { display: block; margin-top: 4px; overflow-wrap: anywhere; }
+
+/* Point 35 : Bibliothèque technique — « Documents publiés » avant
+   « Publication administrateur » sur PC également (même inversion que le
+   point G mobile du lot des 17 points iPhone). #docs passe en flex colonne
+   dans le CSS de base, avec les mêmes valeurs d'order que le bloc
+   @media 768px : le rendu mobile est donc strictement inchangé, et sur PC
+   les deux cartes échangent leurs positions. */
+#docs { display: flex; flex-direction: column; }
+#docs > .card:has(#docList) { order: 4; }
+#docAdminCard { order: 5; }
 footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: center; }
 
 /* --- RESPONSIVE --- */
@@ -2038,7 +2048,9 @@ footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: c
      dans la partie Déplacements, plus haut dans ce fichier. */
 
   /* G. Point 6 : Bibliothèque technique — « Documents publiés » avant
-     « Publication administrateur » (mobile uniquement, PC inchangé). */
+     « Publication administrateur ». Depuis le point 35, la même inversion
+     vaut aussi sur PC : les règles du CSS de base (voir « Point 35 » plus
+     haut) portent les mêmes valeurs ; celles-ci restent pour mémoire. */
   #docs { display: flex; flex-direction: column; }
   #docs > .card:has(#docList) { order: 4; }
   #docAdminCard { order: 5; }
