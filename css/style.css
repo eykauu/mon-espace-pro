@@ -1528,6 +1528,12 @@ footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: c
     position: sticky;
     top: 0;
     z-index: 35;
+    /* Correctif onglets iPhone : la barre redevient une rangée fine.
+       Sans ces trois lignes, la hauteur 100dvh héritée étire chaque
+       onglet en grande colonne pleine hauteur (alignement étiré). */
+    min-height: 0;
+    max-height: none;
+    align-items: center;
     border-radius: 0;
     border-left: 0;
     border-right: 0;
@@ -1545,10 +1551,10 @@ footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: c
   .sidebar button {
     flex: 0 0 auto;
     width: auto;
-    min-height: 35px;
-    padding: 7px 11px;
+    min-height: 38px;
+    padding: 8px 13px;
     gap: 6px;
-    font-size: 12px;
+    font-size: 12.5px;
     white-space: nowrap;
     background: rgba(255, 255, 255, 0.04);
     border: 1px solid var(--border);
