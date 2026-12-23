@@ -3360,10 +3360,10 @@ function ensurePayViewer() {
 window.openPayslipPdf = async (id) => {
   const seq = ++payLoadSeq;
   const slip = items.find((x) => x.id === id);
-  const file = await getLocalPdf(id).catch(() => null);
+  const file = await getPrivateFile(id).catch(() => null);
   if (seq !== payLoadSeq) return;
   if (!file) {
-    alert('Fichier PDF absent sur cet appareil. Ré-importe-le une fois pour le consulter directement.');
+    alert('Fichier PDF introuvable (ni sur cet appareil, ni dans le cloud). Ré-importe-le une fois pour le consulter directement.');
     return;
   }
   if ($('panel-archive')?.classList.contains('hidden')) {
@@ -3516,10 +3516,11 @@ on('payImport', 'submit', async (e) => {
 
     const notes = [];
     try {
-      await saveLocalPdf(targetId, f);
+      await savePrivateFile(targetId, f);
+      notes.push('Bulletin synchronisé dans le cloud');
     } catch (pdfErr) {
-      console.warn('Stockage local du bulletin indisponible :', pdfErr);
-      notes.push('aperçu local indisponible (stockage navigateur bloqué)');
+      console.warn('Synchronisation cloud du bulletin impossible, copie locale conservée :', pdfErr);
+      notes.push('bulletin conservé sur cet appareil (synchronisation cloud à retenter)');
     }
 
     if (manualNetRaw === '') {
@@ -3847,7 +3848,7 @@ function parseBulletinLinesValues(lines, fallbackMonth = '') {
 async function extractAutoFromPayslipMonth(payMonth) {
   const slip = getLatestPayslipForMonth(payMonth);
   if (!slip || !window.pdfjsLib) return null;
-  const file = await getLocalPdf(slip.id).catch(() => null);
+  const file = await getPrivateFile(slip.id).catch(() => null);
   if (!file) return null;
   const lines = await extractPdfLines(file).catch(() => []);
   if (!lines.length) return null;
@@ -5584,9 +5585,9 @@ document.addEventListener('keydown', (e) => {
 window.openPdfAtPage = async (docId, pageNum = 1) => {
   const doc = items.find((x) => x.id === docId);
   const seq = ++localModalSeq;
-  const file = await getLocalPdf(docId).catch(() => null);
+  const file = await getPrivateFile(docId).catch(() => null);
   if (seq !== localModalSeq) return;
-  if (!file) { alert('Fichier absent sur cet appareil. Ré-importe-le une fois pour activer l’ouverture directe.'); return; }
+  if (!file) { alert('Fichier introuvable (ni sur cet appareil, ni dans le cloud). Ré-importe-le une fois pour activer l’ouverture directe.'); return; }
   currentLocalModalId = docId;
   if (currentLocalModalUrl) URL.revokeObjectURL(currentLocalModalUrl);
   currentLocalModalUrl = URL.createObjectURL(file);
@@ -5603,8 +5604,8 @@ window.openPdfAtPage = async (docId, pageNum = 1) => {
 
 window.exportLocalFile = async (docId) => {
   const doc = items.find((x) => x.id === docId);
-  const file = await getLocalPdf(docId).catch(() => null);
-  if (!file) { alert('Fichier introuvable sur cet appareil.'); return; }
+  const file = await getPrivateFile(docId).catch(() => null);
+  if (!file) { alert('Fichier introuvable (ni sur cet appareil, ni dans le cloud).'); return; }
   downloadBlob(file.name || doc?.fileName || 'document', file);
 };
 
@@ -6160,7 +6161,7 @@ on('adminDocForm', 'submit', async (e) => {
   if (btn) btn.disabled = true;
   try {
     const newId = await saveItem({ kind: 'admindoc', title: $('adminDocTitle').value.trim(), cat: $('adminDocCat').value, fileName: f.name, date: isoDate() });
-    await saveLocalPdf(newId, f).catch((err) => console.warn('Stockage local du document administratif indisponible :', err));
+    await savePrivateFile(newId, f).catch((err) => console.warn('Synchronisation cloud du document administratif impossible, copie locale conservée :', err));
     items = await getAllItems();
     e.target.reset();
     renderAdminDocs();
@@ -6597,7 +6598,7 @@ on('siteForm', 'submit', async (e) => {
     const f = $('sFile').files[0];
     const newId = await saveItem({ kind: 'site', date: $('sDate').value, name: $('sName').value.trim(), type: $('sType').value, note: $('sNote').value.trim(), fileName: f ? f.name : '' });
     if (f) {
-      await saveLocalPdf(newId, f).catch((err) => console.warn('Stockage local du fichier chantier indisponible :', err));
+      await savePrivateFile(newId, f).catch((err) => console.warn('Synchronisation cloud du fichier chantier impossible, copie locale conservée :', err));
     }
     items = await getAllItems();
     e.target.reset();
@@ -6709,7 +6710,7 @@ window.removeEntry = async (id) => {
   if (!confirm(confirmMsg)) return;
   try {
     await deleteItem(id);
-    await deleteLocalPdf(id).catch(() => {});
+    await deletePrivateFile(id).catch(() => {});
     if (editingTimeId === id) {
       resetTimeForm();
     }
@@ -6784,6 +6785,23 @@ on('exportBtn', 'click', async () => {
         size: Number(entry.file.size) || 0,
         dataBase64: await fileToBase64(entry.file)
       });
+    }
+    try {
+      const localKeys = new Set(localFiles.map((lf) => String(lf.key)));
+      for (const meta of await listPrivateFilesMeta()) {
+        if (!meta || !meta.id || localKeys.has(String(meta.id))) continue;
+        const dataBase64 = await getPrivateFileBase64(meta.id).catch(() => '');
+        if (!dataBase64) continue;
+        localFiles.push({
+          key: String(meta.id),
+          name: meta.fileName || 'fichier',
+          type: meta.type || 'application/octet-stream',
+          size: Number(meta.size) || 0,
+          dataBase64
+        });
+      }
+    } catch (err) {
+      console.warn('Récupération des fichiers privés cloud pour la sauvegarde incomplète :', err);
     }
     const sharedPlanningsBackup = [];
     for (const plan of plannings) {
@@ -6874,7 +6892,7 @@ on('importFile', 'change', async (e) => {
       if (!lf || !lf.key || !lf.dataBase64) continue;
       const targetKey = idMap.get(String(lf.key)) || String(lf.key);
       if (targetKey.startsWith('shared_')) continue;
-      await saveLocalPdf(targetKey, base64ToFile(lf.dataBase64, lf.name, lf.type)).catch(() => {});
+      await savePrivateFile(targetKey, base64ToFile(lf.dataBase64, lf.name, lf.type)).catch(() => {});
       restoredFiles++;
     }
     let restoredPlannings = 0;
@@ -7047,6 +7065,14 @@ async function initApp() {
       await deduplicateIdenticalTimeEntries();
     } catch (err) {
       console.warn('Nettoyage automatique des doublons impossible :', err);
+    }
+    if (seq !== initAppSeq) return;
+
+    try {
+      const mig = await migrateLocalPrivateFilesToCloud(items.map((x) => x.id));
+      if (mig.uploaded) console.info(`Migration cloud : ${mig.uploaded} fichier(s) privé(s) local(aux) remonté(s) vers le cloud.`);
+    } catch (err) {
+      console.warn('Migration cloud des fichiers privés locaux impossible pour le moment :', err);
     }
     if (seq !== initAppSeq) return;
 

@@ -305,13 +305,17 @@ function decodeBase64Block(b64) {
   return bytes;
 }
 
-function base64ChunksToPdfFile(chunks, fileName = 'document.pdf') {
+function base64ChunksToFile(chunks, fileName = 'document', fileType = 'application/pdf') {
   const list = Array.isArray(chunks) ? chunks.filter(Boolean) : [String(chunks || '')];
   const canDecodeIndividually = list.length > 1 && list.every((c, i) => i === list.length - 1 || c.length % 4 === 0);
   const parts = canDecodeIndividually
     ? list.map(decodeBase64Block)
     : [decodeBase64Block(list.join(''))];
-  return new File(parts, fileName, { type: 'application/pdf' });
+  return new File(parts, fileName, { type: fileType || 'application/octet-stream' });
+}
+
+function base64ChunksToPdfFile(chunks, fileName = 'document.pdf') {
+  return base64ChunksToFile(chunks, fileName, 'application/pdf');
 }
 
 async function uploadPdfChunks(docRef, chunks) {
@@ -481,6 +485,158 @@ async function getSharedDocFile(docId, fileName = 'document.pdf') {
 async function deleteSharedDoc(doc) {
   await deleteDocWithChunks(sharedDocsRef().doc(String(doc.id)));
   await deleteLocalPdf(`shared_doc_${doc.id}`).catch(() => {});
+}
+
+/* =========================================
+   FICHIERS PRIVÉS UTILISATEUR (CLOUD FIRESTORE CHUNKS)
+   users/{uid}/private_files/{itemId} + sous-collection chunks
+   Le navigateur ne garde qu'un cache local (IndexedDB ci-dessous).
+   ========================================= */
+function userPrivateFilesRef() {
+  return firestore.collection('users').doc(requireCurrentUser().uid).collection('private_files');
+}
+
+function privateFileRef(itemId) {
+  return userPrivateFilesRef().doc(String(itemId));
+}
+
+const inFlightPrivateFiles = new Map();
+
+async function uploadPrivateFileToCloud(itemId, file) {
+  const base64 = await fileToBase64(file);
+  const chunks = [];
+  for (let i = 0; i < base64.length; i += PDF_CHUNK_SIZE) {
+    chunks.push(base64.slice(i, i + PDF_CHUNK_SIZE));
+  }
+  const docRef = privateFileRef(itemId);
+  const payload = {
+    fileName: file.name || 'fichier',
+    type: file.type || 'application/octet-stream',
+    size: Number(file.size) || 0,
+    chunkCount: chunks.length,
+    updatedAt: new Date().toISOString()
+  };
+  try {
+    // Remplacement : purger les anciens chunks avant d'écrire les nouveaux
+    const oldSnap = await docRef.collection('chunks').get();
+    if (!oldSnap.empty) {
+      const refs = oldSnap.docs.map((d) => d.ref);
+      for (let i = 0; i < refs.length; i += 450) {
+        const batch = firestore.batch();
+        refs.slice(i, i + 450).forEach((r) => batch.delete(r));
+        await batch.commit();
+      }
+    }
+    if (chunks.length) await uploadPdfChunks(docRef, chunks);
+    await docRef.set(payload);
+  } catch (err) {
+    await deleteDocWithChunks(docRef).catch(() => {});
+    throw err;
+  }
+  return { id: String(itemId), ...payload };
+}
+
+async function getPrivateFileMeta(itemId) {
+  const snap = await privateFileRef(itemId).get();
+  return snap.exists ? { id: snap.id, ...snap.data() } : null;
+}
+
+async function listPrivateFilesMeta() {
+  const snap = await userPrivateFilesRef().get();
+  return snap.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
+}
+
+async function getPrivateFileBase64(itemId) {
+  return getChunksBase64(userPrivateFilesRef(), itemId);
+}
+
+async function downloadPrivateFileFromCloud(itemId, meta) {
+  const info = meta || (await getPrivateFileMeta(itemId));
+  if (!info) return null;
+  const snap = await privateFileRef(itemId)
+    .collection('chunks')
+    .orderBy('index', 'asc')
+    .get();
+  if (snap.empty) return null;
+  const chunks = snap.docs.map((d) => d.data().data || '');
+  return base64ChunksToFile(chunks, info.fileName || 'fichier', info.type || 'application/octet-stream');
+}
+
+// Enregistrement complet d'un fichier privé : cache local d'abord (aucune
+// perte si le cloud échoue), puis envoi cloud. Lève l'erreur cloud seulement
+// après avoir sécurisé la copie locale.
+async function savePrivateFile(itemId, file) {
+  await saveLocalPdf(itemId, file);
+  await uploadPrivateFileToCloud(itemId, file);
+}
+
+// Lecture d'un fichier privé : le cloud fait foi. Le cache local n'est
+// utilisé que s'il correspond aux métadonnées cloud (nom + taille), ou
+// si le fichier n'existe pas encore dans le cloud (ancien fichier local
+// en attente de migration).
+async function getPrivateFile(itemId) {
+  const cached = await getLocalPdf(itemId).catch(() => null);
+  let meta = null;
+  try {
+    meta = await getPrivateFileMeta(itemId);
+  } catch (err) {
+    console.warn('Métadonnées cloud du fichier privé inaccessibles :', err);
+  }
+  if (!meta) return cached;
+  if (cached && cached.name === meta.fileName && Number(cached.size) === Number(meta.size)) {
+    return cached;
+  }
+  const key = String(itemId);
+  if (inFlightPrivateFiles.has(key)) return inFlightPrivateFiles.get(key);
+  const req = (async () => {
+    const file = await downloadPrivateFileFromCloud(itemId, meta);
+    if (file) await saveLocalPdf(itemId, file).catch(() => {});
+    return file || cached;
+  })().finally(() => {
+    inFlightPrivateFiles.delete(key);
+  });
+  inFlightPrivateFiles.set(key, req);
+  return req;
+}
+
+async function deletePrivateFile(itemId) {
+  await deleteDocWithChunks(privateFileRef(itemId)).catch(() => {});
+  await deleteLocalPdf(itemId).catch(() => {});
+}
+
+// Migration automatique (premier lancement après la bascule cloud) :
+// remonte chaque fichier privé encore uniquement local vers Firestore.
+// Idempotent : l'identifiant du document cloud est l'identifiant de
+// l'élément (item), et un fichier déjà présent dans le cloud avec le
+// même nom et la même taille n'est pas ré-envoyé (aucun doublon).
+async function migrateLocalPrivateFilesToCloud(validItemIds = null) {
+  const valid = validItemIds ? new Set([...validItemIds].map(String)) : null;
+  const entries = await listLocalFiles();
+  const uid = currentUser?.uid || '';
+  let uploaded = 0;
+  let already = 0;
+  let skipped = 0;
+  for (const entry of entries) {
+    const rawKey = String(entry?.id || '');
+    if (!rawKey || rawKey.startsWith('shared_') || !entry.file) { skipped++; continue; }
+    let key = rawKey;
+    if (uid && rawKey.startsWith(`u_${uid}_`)) key = rawKey.slice(uid.length + 3);
+    else if (rawKey.startsWith('u_')) { skipped++; continue; }
+    if (valid && !valid.has(key)) { skipped++; continue; }
+    try {
+      const meta = await getPrivateFileMeta(key).catch(() => null);
+      if (meta && meta.fileName === (entry.file.name || entry.name) && Number(meta.size) === Number(entry.file.size)) {
+        already++;
+        continue;
+      }
+      await uploadPrivateFileToCloud(key, entry.file);
+      uploaded++;
+    } catch (err) {
+      console.warn(`Migration cloud du fichier privé ${key} impossible pour le moment :`, err);
+      skipped++;
+    }
+  }
+  return { uploaded, already, skipped, total: entries.length };
 }
 
 /* =========================================
