@@ -150,6 +150,7 @@ let citiesDbPromise = null;
 let citiesLoadPromise = null;
 let allCommunesLoaded = false;
 let citiesFetchFailedThisSession = false;
+let citiesFetchFailedAt = 0;
 
 function citiesNormalizeText(text) {
   if (typeof normalizeText === 'function') return normalizeText(text);
@@ -180,11 +181,19 @@ function normCityStr(s) {
     .trim();
 }
 
+// §13.2 : formes normalisées partagées par PLUSIEURS communes distinctes
+// (« Saint-Martin », « Villeneuve »…) — un match ambigu ne doit pas être
+// attribué au hasard à la première commune enregistrée.
+const AMBIGUOUS_CITY_NORMS = new Set();
 function registerCityName(officialName, override = false) {
   const clean = String(officialName || '').trim();
   if (!clean) return;
   const norm = normCityStr(clean);
   if (!norm || norm.length < 2) return;
+  const existing = FRENCH_CITIES_MAP.get(norm);
+  if (existing && existing !== clean && !override) {
+    AMBIGUOUS_CITY_NORMS.add(norm);
+  }
   if (override || !FRENCH_CITIES_MAP.has(norm)) {
     FRENCH_CITIES_MAP.set(norm, clean);
   }
@@ -273,7 +282,11 @@ async function ensureFrenchCitiesLoaded() {
       }
       return true;
     }
-    if (citiesFetchFailedThisSession) return false;
+    // §13.1 : un échec au démarrage (zone blanche) ne condamne plus toute
+    // la session — nouvel essai après 60 s, et réessai explicite possible
+    // via window.retryFrenchCitiesLoad (ouverture de l'écran Planning).
+    if (citiesFetchFailedThisSession && Date.now() - citiesFetchFailedAt < 60000) return false;
+    citiesFetchFailedThisSession = false;
     return await fetchAndCacheAllFrenchCommunes();
   })();
 
@@ -294,6 +307,7 @@ async function fetchAndCacheAllFrenchCommunes() {
     );
     if (!res.ok) {
       citiesFetchFailedThisSession = true;
+      citiesFetchFailedAt = Date.now();
       return false;
     }
     const data = await res.json();
@@ -312,6 +326,7 @@ async function fetchAndCacheAllFrenchCommunes() {
     return true;
   } catch (err) {
     citiesFetchFailedThisSession = true;
+    citiesFetchFailedAt = Date.now();
     console.warn('Synchronisation des communes françaises différée (mode hors-ligne) :', err);
     return false;
   } finally {
@@ -321,6 +336,11 @@ async function fetchAndCacheAllFrenchCommunes() {
 
 if (typeof window !== 'undefined') {
   setTimeout(() => { ensureFrenchCitiesLoaded().catch(() => {}); }, 400);
+  window.retryFrenchCitiesLoad = () => {
+    citiesFetchFailedThisSession = false;
+    citiesFetchFailedAt = 0;
+    return ensureFrenchCitiesLoaded().catch(() => false);
+  };
 }
 
 function matchFrenchCityInText(rawText) {
@@ -342,6 +362,10 @@ function matchFrenchCityInText(rawText) {
       }
       const cand = slice.join(' ');
       if (FRENCH_CITIES_MAP.has(cand)) {
+        // §13.2 : forme ambiguë (plusieurs communes) et tranche courte →
+        // mieux vaut aucun libellé qu'un nom de chantier faux. Les formes
+        // longues (>= 3 mots) restent acceptées : elles sont spécifiques.
+        if (AMBIGUOUS_CITY_NORMS.has(cand) && len < 3) continue;
         return FRENCH_CITIES_MAP.get(cand);
       }
     }

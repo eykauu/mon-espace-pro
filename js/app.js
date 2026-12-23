@@ -92,6 +92,140 @@ function jsArg(val) {
   return esc(JSON.stringify(String(val ?? '')));
 }
 
+// §5.4 : arrondi au centime dès la production des montants (les totaux sont
+// ensuite calculés sur des valeurs arrondies : plus d'écart d'1 centime
+// entre la somme des lignes affichées et le total affiché).
+function round2(n) {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+// §5.3 : coefficient « net estimé » (part du brut) — réglable dans
+// Paramètres (settings.netCoef), plus de 0,75 codé en dur.
+function netCoef() {
+  const n = Number(settings?.netCoef);
+  return Number.isFinite(n) && n > 0 && n <= 1 ? n : (DEFAULT_SETTINGS.netCoef || 0.75);
+}
+
+// §10.2 : défaut unique pour les taux — DEFAULT_SETTINGS fait foi, et une
+// valeur réglée à 0 reste 0 (les anciens `|| 84` / `|| 17` affichaient 84/17
+// sur certains écrans et 0 dans le calcul de paie).
+function settingOrDefault(key) {
+  const v = Number(settings?.[key]);
+  return Number.isFinite(v) ? v : DEFAULT_SETTINGS[key];
+}
+
+// §1.4 : assainissement du HTML de l'éditeur de rapport avant stockage et
+// avant impression — liste blanche de balises, aucun attribut, aucun script.
+const REPORT_ALLOWED_TAGS = new Set(['H2', 'H3', 'P', 'UL', 'OL', 'LI', 'B', 'I', 'U', 'BR', 'STRONG', 'EM']);
+function sanitizeReportHtml(html) {
+  const tpl = document.createElement('template');
+  tpl.innerHTML = String(html || '');
+  const walk = (node) => {
+    for (const child of [...node.childNodes]) {
+      if (child.nodeType === Node.ELEMENT_NODE) {
+        if (!REPORT_ALLOWED_TAGS.has(child.tagName)) {
+          child.replaceWith(...child.childNodes);
+        } else {
+          for (const attr of [...child.attributes]) child.removeAttribute(attr.name);
+          walk(child);
+        }
+      } else if (child.nodeType !== Node.TEXT_NODE) {
+        child.remove();
+      }
+    }
+  };
+  walk(tpl.content);
+  return tpl.innerHTML;
+}
+
+// §2.1 : après une écriture, ne relire que le kind touché.
+async function refreshItemsKind(kind) {
+  if (!kind) {
+    items = await getAllItems();
+    return;
+  }
+  const fresh = await getItemsByKind(kind);
+  items = [...items.filter((x) => x.kind !== kind), ...fresh];
+}
+
+// §3.6 : échec cloud d'un fichier privé = message visible, uniforme pour
+// les bulletins, documents administratifs et fichiers chantier.
+function notifyPrivateCloudFailure(label, err) {
+  console.warn(`Synchronisation cloud (${label}) impossible, copie locale conservée :`, err);
+  alert(`⚠ ${label} : le fichier est conservé sur cet appareil, mais la synchronisation cloud a échoué (connexion ?). Il partira automatiquement lors d'un prochain envoi connecté — en attendant, ne vide pas le cache du navigateur sur cet appareil.`);
+}
+
+// §6.2 : corbeille des pointages dédupliqués (restauration possible).
+function dedupTrashKey() {
+  return `mep_dedup_trash_${currentUser?.uid || ''}`;
+}
+function readDedupTrash() {
+  try {
+    const list = JSON.parse(localStorage.getItem(dedupTrashKey()) || '[]');
+    return Array.isArray(list) ? list : [];
+  } catch (err) {
+    return [];
+  }
+}
+window.restoreDedupTrash = async () => {
+  const trash = readDedupTrash();
+  const entries = trash.flatMap((t) => t.entries || []);
+  if (!entries.length) {
+    alert('Aucun pointage en corbeille.');
+    return;
+  }
+  if (!confirm(`Restaurer ${entries.length} pointage(s) supprimé(s) comme doublons ? Ils réapparaîtront avec de nouveaux identifiants.`)) return;
+  try {
+    await importItemsBatch(entries, false);
+    localStorage.removeItem(dedupTrashKey());
+    items = await getAllItems();
+    renderAll();
+    updateSyncStatusUI();
+    alert(`${entries.length} pointage(s) restauré(s).`);
+  } catch (err) {
+    console.error(err);
+    alert(`Restauration impossible : ${err.message || err}`);
+  }
+};
+
+// §3.4/§4.3 : état de synchronisation visible dans Paramètres.
+window.__MEP_SYNC_STATUS = window.__MEP_SYNC_STATUS || null;
+async function updateSyncStatusUI() {
+  const el = $('syncStatusBox');
+  if (!el) return;
+  const st = window.__MEP_SYNC_STATUS || {};
+  const trashCount = readDedupTrash().reduce((n, t) => n + (t.entries?.length || 0), 0);
+  let storageLine = '';
+  try {
+    const est = await getLocalStorageEstimate();
+    if (est && est.quota) {
+      storageLine = `<br>Stockage local de cet appareil : ${(est.usage / 1048576).toFixed(1)} Mo utilisés sur ${(est.quota / 1073741824).toFixed(1)} Go disponibles.`;
+    }
+  } catch (err) { /* estimation indisponible : ligne omise */ }
+  const parts = [];
+  parts.push(st.orphans ? `⚠ ${st.orphans} fichier(s) présent(s) sur cet appareil ne correspondent plus à un élément du site : ils ne sont PAS dans le cloud et disparaîtront si le cache du navigateur est vidé.` : '✓ Aucun fichier local orphelin détecté.');
+  if (st.failed) parts.push(`⚠ ${st.failed} fichier(s) n'ont pas pu être envoyés dans le cloud au dernier contrôle (réessaie connecté).`);
+  if (st.pendingDeletions) parts.push(`⚠ ${st.pendingDeletions} suppression(s) en ligne en attente de reconnexion.`);
+  if (!st.orphans && !st.failed && !st.pendingDeletions) parts.push('✓ Tous les fichiers privés connus sont synchronisés dans le cloud.');
+  if (trashCount) parts.push(`🗑 ${trashCount} pointage(s) supprimé(s) automatiquement comme doublons sont en corbeille : <button type="button" onclick="restoreDedupTrash()">Les restaurer</button>`);
+  el.innerHTML = parts.join('<br>') + storageLine;
+}
+window.retryPrivateSync = async () => {
+  try {
+    await replayPendingPrivateDeletions();
+    const mig = await migrateLocalPrivateFilesToCloud(items.map((x) => x.id));
+    window.__MEP_SYNC_STATUS = {
+      orphans: mig.orphans?.length || 0,
+      failed: mig.failed?.length || 0,
+      pendingDeletions: readPendingPrivateDeletions().length
+    };
+    updateSyncStatusUI();
+    alert(mig.uploaded ? `${mig.uploaded} fichier(s) envoyé(s) dans le cloud.` : 'Contrôle terminé : rien de nouveau à envoyer.');
+  } catch (err) {
+    alert(`Synchronisation impossible pour le moment : ${err.message || err}`);
+  }
+};
+
 function safeCmp(a, b) {
   return String(a || '').localeCompare(String(b || ''));
 }
@@ -236,7 +370,10 @@ function downloadBlob(name, blob) {
   a.href = url;
   a.download = name;
   a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  // §8.4 : délai long pour les gros fichiers (un iPhone lent pouvait voir
+  // son téléchargement coupé par la révocation au bout de 1 500 ms).
+  const delay = blob && blob.size > 5 * 1024 * 1024 ? 30000 : 1500;
+  setTimeout(() => URL.revokeObjectURL(url), delay);
 }
 
 async function copyText(text) {
@@ -657,6 +794,23 @@ on('loginForm', 'submit', async (e) => {
   }
 });
 
+// §12.1 : récupération de mot de passe (message neutre, ne révèle pas si
+// l'e-mail existe).
+on('forgotPassBtn', 'click', async () => {
+  const email = $('loginEmail')?.value.trim();
+  const errEl = $('loginError');
+  if (!email) {
+    if (errEl) errEl.textContent = 'Saisis ton adresse e-mail ci-dessus, puis reclique sur « Mot de passe oublié ».';
+    return;
+  }
+  try {
+    await auth.sendPasswordResetEmail(email);
+  } catch (err) {
+    console.warn('Envoi du lien de réinitialisation en échec :', err);
+  }
+  if (errEl) errEl.textContent = 'Si un compte existe pour cet e-mail, un lien de réinitialisation vient de lui être envoyé.';
+});
+
 on('registerForm', 'submit', async (e) => {
   e.preventDefault();
   $('registerError').textContent = '';
@@ -725,7 +879,7 @@ on('registerForm', 'submit', async (e) => {
 
 on('logoutBtn', 'click', () => auth.signOut());
 
-auth.onAuthStateChanged(async (user) => {
+if (window.__MEP_FIREBASE_OK && auth) auth.onAuthStateChanged(async (user) => {
   if (isRegistering) return;
   currentUser = user;
   if (user) {
@@ -1038,6 +1192,14 @@ window.goToPage = (pageId, options = {}) => {
     activeNavBtn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
   }
   window.scrollTo({ top: 0, behavior: options.scroll === false ? 'auto' : 'smooth' });
+  // §11.3 : état d'onglet exposé aux lecteurs d'écran.
+  document.querySelectorAll('#nav button').forEach((btn) => {
+    btn.setAttribute('aria-selected', btn.dataset.page === pageId ? 'true' : 'false');
+  });
+  // §13.1 : réessayer le chargement des communes à l'ouverture du planning.
+  if (pageId === 'home' && typeof window.retryFrenchCitiesLoad === 'function') {
+    window.retryFrenchCitiesLoad();
+  }
   renderPage(pageId);
 };
 
@@ -1185,16 +1347,18 @@ function calcIndemnities(payMonth, excludeId = null) {
   }
   for (const a of byDate.values()) { days += Number(a[0]); meals += Number(a[1]); }
 
-  const gdRateVal = Number(settings.gdRate) || 0;
-  const mealRateVal = Number(settings.mealRate) || 0;
+  const gdRateVal = settingOrDefault('gdRate');
+  const mealRateVal = settingOrDefault('mealRate');
+  const gd = round2(days * gdRateVal);
+  const meal = round2(meals * mealRateVal);
   return {
     workMonth: prev,
     payMonth,
     days,
     meals,
-    gd: days * gdRateVal,
-    meal: meals * mealRateVal,
-    total: days * gdRateVal + meals * mealRateVal
+    gd,
+    meal,
+    total: round2(gd + meal)
   };
 }
 
@@ -1211,21 +1375,26 @@ function calcPay(payMonth, excludeId = null) {
   const routeH = tPrev.reduce((n, x) => n + (isDeductibleAbsence(x) ? 0 : (Number(x.routeHours) || 0)), 0);
   const ind = calcIndemnities(payMonth, excludeId);
 
+  // §5.4 : composantes arrondies au centime avant les totaux.
+  const rBaseFull = round2(baseFull);
+  const rAbsenceDeduction = round2(absenceDeduction);
+  const rBase = round2(Math.max(0, rBaseFull - rAbsenceDeduction));
+  const rNight = round2(night);
   return {
     prev,
     h: curHours.workedHours,
     curHours,
-    baseFull,
+    baseFull: rBaseFull,
     absenceHours: curHours.absenceHours,
     unpaidHours: curHours.unpaidHours,
     paidLeaveHours: curHours.paidLeaveHours,
-    absenceDeduction,
-    base,
-    night,
-    potentialRoute: routeH * rate * 0.5,
+    absenceDeduction: rAbsenceDeduction,
+    base: rBase,
+    night: rNight,
+    potentialRoute: round2(routeH * rate * 0.5),
     ind,
-    gdTotal: ind.gd + ind.meal,
-    gross: base + night
+    gdTotal: round2(ind.gd + ind.meal),
+    gross: round2(rBase + rNight)
   };
 }
 
@@ -1243,9 +1412,9 @@ function dailyNetMap(rows) {
     map.set(x.date, d);
   }
   for (const d of map.values()) {
-    d.fees = (d.gd ? Number(settings.gdRate) : 0) + (d.meal ? Number(settings.mealRate) : 0);
-    d.extra = d.night * rate * nr * 0.75 + d.fees;
-    d.net = d.hours * rate * 0.75 + d.extra;
+    d.fees = round2((d.gd ? Number(settings.gdRate) : 0) + (d.meal ? Number(settings.mealRate) : 0));
+    d.extra = round2(d.night * rate * nr * netCoef()) + d.fees;
+    d.net = round2(d.hours * rate * netCoef() + d.extra);
   }
   return map;
 }
@@ -1267,14 +1436,14 @@ function renderDashSalary() {
     if (p.paidLeaveHours > 0 && p.unpaidHours === 0) absLabel = 'Retenue congés payés (indemnisés CIBTP)';
     else if (p.unpaidHours > 0 && p.paidLeaveHours === 0) absLabel = 'Retenue absences / sans solde';
     const absRow = p.absenceHours > 0
-      ? `<div class="salary24line" style="color:var(--danger-txt);"><span>${absLabel} (${hoursLabel(p.absenceHours)})</span><b>− ${money(p.absenceDeduction * 0.75)}</b></div>`
+      ? `<div class="salary24line" style="color:var(--danger-txt);"><span>${absLabel} (${hoursLabel(p.absenceHours)})</span><b>− ${money(p.absenceDeduction * netCoef())}</b></div>`
       : '';
     $(title).textContent = `Paie de ${monthLabelFR(month)}`;
-    $(id).textContent = money(p.gross * 0.75 + p.gdTotal);
+    $(id).textContent = money(p.gross * netCoef() + p.gdTotal);
     $(detail).innerHTML = `
-      <div class="salary24line"><span>Salaire de base net estimé (${money(p.baseFull)} brut)</span><b>${money(p.baseFull * 0.75)}</b></div>
+      <div class="salary24line"><span>Salaire de base net estimé (${money(p.baseFull)} brut)</span><b>${money(p.baseFull * netCoef())}</b></div>
       ${absRow}
-      <div class="salary24line"><span>Majoration de nuit M nette estimée (${money(p.night)} brut)</span><b>${money(p.night * 0.75)}</b></div>
+      <div class="salary24line"><span>Majoration de nuit M nette estimée (${money(p.night)} brut)</span><b>${money(p.night * netCoef())}</b></div>
       <div class="salary24line"><span>Grand déplacement M-1 (${p.ind.days} j) — hors brut</span><b>${money(p.ind.gd)}</b></div>
       <div class="salary24line"><span>Repas M-1 (${p.ind.meals}) — hors brut</span><b>${money(p.ind.meal)}</b></div>
     `;
@@ -1511,7 +1680,7 @@ function renderWeek() {
     gdCount += Number(hasGd);
     mealCount += Number(hasMeal);
   }
-  const weekFeesTotal = gdCount * (Number(settings.gdRate) || 0) + mealCount * (Number(settings.mealRate) || 0);
+  const weekFeesTotal = gdCount * (settingOrDefault('gdRate')) + mealCount * (settingOrDefault('mealRate'));
   const workedFeesTotal = vals.reduce((n, x) => n + x.fees, 0);
   const extraAbsenceFees = Math.max(0, weekFeesTotal - workedFeesTotal);
   const weekNetTotal = vals.reduce((n, x) => n + x.net, 0) + extraAbsenceFees;
@@ -1950,7 +2119,9 @@ window.openPlanPdf = async (id, options = {}) => {
       enablePlanPan(wrap);
 
       const containerWidth = Math.max(320, ($('planViewerContent')?.clientWidth || 800) - 8);
-      const scaleFactor = Math.min(3, Math.max(2, (window.devicePixelRatio || 1) * 1.5));
+      // §8.3 : plafond mémoire — échelle réduite sur les gros plannings
+      // (toutes les pages en canvas pleine résolution tuaient l'onglet iOS).
+      const scaleFactor = Math.min(pdf.numPages > 4 ? 1.5 : 2, Math.max(1.25, (window.devicePixelRatio || 1) * 1.25));
 
       for (let p = 1; p <= pdf.numPages; p++) {
         const page = await pdf.getPage(p);
@@ -2153,8 +2324,8 @@ function renderCalendar() {
     timesByDate.set(x.date, arr);
   });
 
-  const gdRateVal = Number(settings.gdRate) || 84;
-  const mealRateVal = Number(settings.mealRate) || 17;
+  const gdRateVal = settingOrDefault('gdRate');
+  const mealRateVal = settingOrDefault('mealRate');
 
   const cells = [];
   let summaryYm = '';
@@ -2324,7 +2495,7 @@ on('agendaForm', 'submit', async (e) => {
       site: $('agSite').value.trim(),
       note: $('agNote').value.trim()
     });
-    items = await getAllItems();
+    await refreshItemsKind('agenda');
     selectedCalDate = chosenDate;
     e.target.reset();
     $('agDate').value = selectedCalDate;
@@ -2508,7 +2679,9 @@ async function syncExistingPointagesWithPlanning() {
 
     const plan = row.date ? getPlanningForWeek(mondayOf(row.date)) : null;
     if (!plan) continue;
-    if (syncedMap[row.id] === plan.id) continue;
+    // §6.4 : le marqueur vit aussi dans l'item lui-même (partagé entre
+    // appareils), le cache localStorage n'est plus qu'un repli.
+    if (syncedMap[row.id] === plan.id || row.planSyncedFor === plan.id) continue;
 
     const match = await resolvePlanningMatchForDate(row.date);
     syncedMap[row.id] = plan.id;
@@ -2520,15 +2693,18 @@ async function syncExistingPointagesWithPlanning() {
     if (planCode && (planCode !== (row.siteCode || '') || (nextSite && nextSite !== (row.site || '')))) {
       await updateItem(row.id, {
         siteCode: planCode,
+        planSyncedFor: plan.id,
         ...(nextSite ? { site: nextSite } : {})
       });
       changed = true;
+    } else if (planCode) {
+      await updateItem(row.id, { planSyncedFor: plan.id }).catch(() => {});
     }
   }
 
   if (cacheDirty) writePlanSyncCache(syncedMap);
   if (changed) {
-    items = await getAllItems();
+    await refreshItemsKind('time');
   }
 }
 
@@ -2691,8 +2867,8 @@ function live22() {
   const excludeId = editingTimeId || null;
   const pCur = calcPay(curMonth, excludeId);
   const pNext = calcPay(nextMonth, excludeId);
-  const curBaseNet = pCur.gross * 0.75 + pCur.gdTotal;
-  const nextBaseNet = pNext.gross * 0.75 + pNext.gdTotal;
+  const curBaseNet = pCur.gross * netCoef() + pCur.gdTotal;
+  const nextBaseNet = pNext.gross * netCoef() + pNext.gdTotal;
 
   if (!date || !x.valid || (!x.off && x.hours <= 0)) {
     el.innerHTML = `
@@ -2710,8 +2886,8 @@ function live22() {
 
   if (x.absence) {
     const dedBrut = x.absenceHours * rate;
-    const dedNet = dedBrut * 0.75;
-    const afterCur = Math.max(0, pCur.gross - dedBrut) * 0.75 + pCur.gdTotal;
+    const dedNet = dedBrut * netCoef();
+    const afterCur = Math.max(0, pCur.gross - dedBrut) * netCoef() + pCur.gdTotal;
 
     if (x.allowFees) {
       const gd = $('gd21').checked;
@@ -2748,7 +2924,7 @@ function live22() {
 
   const night = x.off ? 0 : nightHours15({ ...x, amStart: x.day ? x.amStart : '', pmStart: x.day ? x.pmStart : '' });
   const bonus = night * rate * ((Number(settings.nightRate) || 0) / 100);
-  const bonusNet = bonus * 0.75;
+  const bonusNet = bonus * netCoef();
   const gd = x.allowFees && $('gd21').checked;
   const meal = x.allowFees && $('meal21').checked;
   const fees = (gd ? Number(settings.gdRate) : 0) + (meal ? Number(settings.mealRate) : 0);
@@ -2766,7 +2942,7 @@ function live22() {
 
   el.innerHTML = `
     <div class="grid-2" style="margin:8px 0;">
-      <div><small>Gain net estimé</small><div class="metric peach">${money(x.hours * rate * 0.75 + extra)}</div></div>
+      <div><small>Gain net estimé</small><div class="metric peach">${money(x.hours * rate * netCoef() + extra)}</div></div>
       <div><small>Primes & indemnités</small><div class="metric">${extra > 0 ? '+ ' : ''}${money(extra)}</div></div>
     </div>
     <p class="muted" style="margin:6px 0 0;font-size:13.5px;">
@@ -2894,7 +3070,7 @@ window.fillClassicWeek = async () => {
     if (!entries.length) return;
 
     await importItemsBatch(entries, false);
-    items = await getAllItems();
+    await refreshItemsKind('time');
     resetTimeForm();
     await autofillSiteCodeFromPlanningIfNeeded(true);
     renderAll();
@@ -3012,6 +3188,21 @@ on('timeForm', 'submit', async (e) => {
     return;
   }
 
+  // §5.1 : une durée calculée > 14 h hors service de nuit = faute de frappe
+  // probable (le +24 h automatique de calcDuration créditerait ~23 h).
+  if (!x.off && !x.absence && x.type !== 'Nuit' && x.hours > 14) {
+    if (!confirm(`Ce pointage donne ${hoursLabel(x.hours)} de travail, ce qui est inhabituel hors service de nuit (erreur d'horaire possible : une fin avant le début ajoute 24 h).
+
+Enregistrer quand même ?`)) return;
+  }
+  // §5.2 : service « Jour » avec une seule demi-journée renseignée — la
+  // pause ou la demi-journée manquante serait ignorée en silence.
+  if (!x.off && x.day && Boolean(x.amStart && x.amEnd) !== Boolean(x.pmStart && x.pmEnd)) {
+    if (!confirm(`Tu n'as renseigné qu'une demi-journée (matin ou après-midi). L'autre demi-journée ne sera pas comptée.
+
+Enregistrer quand même ?`)) return;
+  }
+
   const targetDate = $('tDate').value;
   if (!targetDate) {
     alert('Sélectionne une date.');
@@ -3105,9 +3296,11 @@ on('timeForm', 'submit', async (e) => {
       await updateItem(editingTimeId, payload);
       editingTimeId = null;
     } else {
-      await saveItem(payload);
+      // §6.3 : identifiant déterministe par date — un même jour pointé sur
+      // deux appareils donne UN document, pas deux pointages doublés.
+      await updateItem(`time_${targetDate}`, payload);
     }
-    items = await getAllItems();
+    await refreshItemsKind('time');
     resetTimeForm();
     await autofillSiteCodeFromPlanningIfNeeded(true);
     renderAll();
@@ -3275,7 +3468,7 @@ function renderTimes() {
               ${paidLeave || unpaidLeave
                 ? `<div><small>Retenue employeur brute</small><strong style="color:${subColor};">− ${money(dedBrut)}</strong></div>`
                 : `<div><small>Indemnités (M+1)</small><strong style="color:${fees > 0 ? 'var(--peach)' : 'inherit'};">${money(fees)}</strong><small>${x.gd21 ? 'GD ' : ''}${x.meal21 ? 'Repas' : ''}</small></div>`}
-              <div><small>Impact net employeur</small><strong style="color:${subColor};">− ${money(dedBrut * 0.75)}</strong></div>
+              <div><small>Impact net employeur</small><strong style="color:${subColor};">− ${money(dedBrut * netCoef())}</strong></div>
             </div>
             ${x.note ? `<small style="display:block;">${esc(x.note)}</small>` : ''}
           </article>`;
@@ -3405,8 +3598,8 @@ on('salaryMonth', 'change', renderSalary);
 
 function renderSalary() {
   const rateVal = Number(settings.rate) || 0;
-  const gdRateVal = Number(settings.gdRate) || 0;
-  const mealRateVal = Number(settings.mealRate) || 0;
+  const gdRateVal = settingOrDefault('gdRate');
+  const mealRateVal = settingOrDefault('mealRate');
 
   $('refRate').textContent = `${rateVal.toFixed(4).replace('.', ',')} €`;
   $('refNight').textContent = `+${settings.nightRate} %`;
@@ -3453,8 +3646,8 @@ function renderSalary() {
 
   $('v15PayDetail').innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
-      <span>Brut : <b>${money(p.gross)}</b> · Net employeur estimé : <b>${money(p.gross * 0.75)}</b> · Indemnités : <b style="color:var(--peach);">${money(p.gdTotal)}</b></span>
-      <b style="color:var(--peach);font-size:16px;">Total employeur estimé : ${money(p.gross * 0.75 + p.gdTotal)}</b>
+      <span>Brut : <b>${money(p.gross)}</b> · Net employeur estimé : <b>${money(p.gross * netCoef())}</b> · Indemnités : <b style="color:var(--peach);">${money(p.gdTotal)}</b></span>
+      <b style="color:var(--peach);font-size:16px;">Total employeur estimé : ${money(p.gross * netCoef() + p.gdTotal)}</b>
     </div>
     <p class="muted" style="margin:6px 0 0;font-size:13px;">Estimation à 75 % du brut (hors trajets et versements CIBTP).</p>
   `;
@@ -3502,6 +3695,9 @@ on('payImport', 'submit', async (e) => {
       fileName: f.name,
       extractedCumul: parsed.cumHours ?? null,
       extractedCutoff: parsed.cumCutoff || '',
+      // §8.2 : statut de lecture durable (un PDF scanné sans texte reste
+      // repérable dans la liste, pas seulement dans le statut éphémère).
+      parseStatus: extractedLineCount === 0 ? 'no-text' : (parsed.net != null && Number.isFinite(parsed.net) ? 'ok' : 'partial'),
       importedAt: new Date().toISOString()
     };
 
@@ -3543,7 +3739,25 @@ on('payImport', 'submit', async (e) => {
         settings = res.settings;
         notes.push(`Compteur annuel mis à jour (${hoursLabel(res.entry.base)} au ${formatDateSlash(res.entry.date)})`);
       } else if (res.reason === 'older') {
-        notes.push(`Compteur annuel conservé (référence plus récente au ${formatDateSlash(res.existing.date)})`);
+        // §5.5 : proposer de forcer plutôt que de bloquer la correction.
+        if (confirm(`Le compteur annuel a déjà une référence plus récente (au ${formatDateSlash(res.existing.date)}).
+
+Ce bulletin indique ${hoursLabel(parsed.cumHours)} au ${formatDateSlash(parsed.cumCutoff)}. Forcer quand même ce cumul ?`)) {
+          const forced = await saveAnnualCumulIfNewer(settings, {
+            base: parsed.cumHours,
+            date: parsed.cumCutoff,
+            source: `pdf:${f.name}`,
+            force: true
+          });
+          if (forced.updated) {
+            settings = forced.settings;
+            notes.push(`Compteur annuel forcé (${hoursLabel(forced.entry.base)} au ${formatDateSlash(forced.entry.date)})`);
+          } else {
+            notes.push('Compteur annuel conservé (forçage impossible)');
+          }
+        } else {
+          notes.push(`Compteur annuel conservé (référence plus récente au ${formatDateSlash(res.existing.date)})`);
+        }
       }
     }
 
@@ -3575,7 +3789,7 @@ on('payImport', 'submit', async (e) => {
       }
     }
 
-    items = await getAllItems();
+    await refreshItemsKind('payslip');
     e.target.reset();
     setVal('payMonth', isoDate().slice(0, 7));
     renderAll();
@@ -3602,7 +3816,7 @@ function renderPayslips() {
     (x) => x.month,
     (x) => `
       <div class="result" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin:6px 0;">
-        <div><b>${esc(x.month)}</b> · ${esc(x.fileName)} ${x.net ? '· <b style="color:var(--peach);">' + money(x.net) + '</b>' : ''}</div>
+        <div><b>${esc(x.month)}</b> · ${esc(x.fileName)} ${x.net ? '· <b style="color:var(--peach);">' + money(x.net) + '</b>' : ''}${x.parseStatus === 'no-text' ? ' · <span class="tag" title="PDF scanné sans texte sélectionnable : valeurs non détectées automatiquement">PDF scanné — texte non détecté</span>' : ''}</div>
         <div class="actions">
           <button type="button" onclick="openPayslipPdf(${jsArg(x.id)})">Consulter</button>
           <button type="button" onclick="exportLocalFile(${jsArg(x.id)})">Exporter PDF</button>
@@ -3820,8 +4034,8 @@ function parseBulletinLinesValues(lines, fallbackMonth = '') {
     cumCutoff = endOfMonthIso(fallbackMonth);
   }
 
-  const gdRateVal = Number(settings.gdRate) || 84;
-  const mealRateVal = Number(settings.mealRate) || 17;
+  const gdRateVal = settingOrDefault('gdRate');
+  const mealRateVal = settingOrDefault('mealRate');
   const indForbid = /\b(?:cumul|cotisation|retenue|total|part\s+pat|patronal|avantage\s+en\s+nature)\b/i;
 
   const gdRes = sumMatchingRows(/\b(?:indemnit[ée]\s+)?grand\s+d[ée]placement\b/i, gdRateVal, indForbid);
@@ -3845,14 +4059,21 @@ function parseBulletinLinesValues(lines, fallbackMonth = '') {
   };
 }
 
+const payslipParseCache = new Map();
 async function extractAutoFromPayslipMonth(payMonth) {
   const slip = getLatestPayslipForMonth(payMonth);
   if (!slip || !window.pdfjsLib) return null;
+  // §6.1 : le parsing PDF d'un bulletin est mis en cache (clé = bulletin +
+  // date d'import) au lieu d'être refait à chaque rendu du panneau.
+  const cacheKey = `${slip.id}|${slip.importedAt || ''}|${payMonth}`;
+  if (payslipParseCache.has(cacheKey)) return payslipParseCache.get(cacheKey);
   const file = await getPrivateFile(slip.id).catch(() => null);
   if (!file) return null;
   const lines = await extractPdfLines(file).catch(() => []);
   if (!lines.length) return null;
-  return { slip, parsed: parseBulletinLinesValues(lines, payMonth) };
+  const result = { slip, parsed: parseBulletinLinesValues(lines, payMonth) };
+  payslipParseCache.set(cacheKey, result);
+  return result;
 }
 
 /* Analyse de paie & réclamations */
@@ -3868,8 +4089,8 @@ window.cmpLoad = async () => {
   if (seq !== cmpLoadSeq) return;
   const parsed = autoSlip?.parsed || {};
 
-  const gdRateVal = Number(settings.gdRate) || 84;
-  const mealRateVal = Number(settings.mealRate) || 17;
+  const gdRateVal = settingOrDefault('gdRate');
+  const mealRateVal = settingOrDefault('mealRate');
 
   const pickVal = (val) => (val != null && Number.isFinite(val) ? val : '');
   const pickQty = (qty) => (qty != null && Number.isFinite(qty) ? Math.round(qty) : '');
@@ -3941,8 +4162,8 @@ window.cmpLoad = async () => {
 };
 
 window.cmpDiff = () => {
-  const gdRateVal = Number(settings.gdRate) || 84;
-  const mealRateVal = Number(settings.mealRate) || 17;
+  const gdRateVal = settingOrDefault('gdRate');
+  const mealRateVal = settingOrDefault('mealRate');
 
   for (let i = 0; i < 5; i++) {
     const a = $('cmpA' + i)?.value ?? '';
@@ -3990,8 +4211,8 @@ window.cmpDiff = () => {
 window.cmpDraft = () => {
   const payMonth = $('cmpMonth').value;
   if (!payMonth) { alert('Choisis d’abord le mois du bulletin.'); return; }
-  const gdRateVal = Number(settings.gdRate) || 84;
-  const mealRateVal = Number(settings.mealRate) || 17;
+  const gdRateVal = settingOrDefault('gdRate');
+  const mealRateVal = settingOrDefault('mealRate');
 
   const lines = cmpLabels.flatMap((l, i) => {
     if (!$('cmpCheck' + i)?.checked) return [];
@@ -4035,7 +4256,7 @@ window.cmpClaim = async () => {
     } else {
       activeClaimId = await saveItem({ kind: 'claim16', month: payMonth, body, status: 'Enregistrée', sentByMail: false, date: isoDate() });
     }
-    items = await getAllItems();
+    await refreshItemsKind('claim16');
     claimRender();
     alert('Vérification enregistrée dans « Demandes de réclamation enregistrées ».');
   } catch (err) {
@@ -4079,7 +4300,7 @@ window.cmpEmail = async () => {
       });
     }
     activeClaimId = null;
-    items = await getAllItems();
+    await refreshItemsKind('claim16');
     claimRender();
     location.href = `mailto:?subject=${encodeURIComponent('Vérification de paie – ' + payMonth)}&body=${encodeURIComponent(body)}`;
   } catch (err) {
@@ -4113,7 +4334,7 @@ window.sendSavedClaim = async (id) => {
       sentAt: new Date().toISOString()
     });
     if (activeClaimId === id) activeClaimId = null;
-    items = await getAllItems();
+    await refreshItemsKind('claim16');
     claimRender();
     location.href = `mailto:?subject=${encodeURIComponent('Vérification de paie – ' + (x.month || ''))}&body=${encodeURIComponent(x.body)}`;
   } catch (err) {
@@ -4127,7 +4348,7 @@ window.sendSavedClaim = async (id) => {
 window.claimStatus = async (id, status) => {
   try {
     await updateItem(id, { status });
-    items = await getAllItems();
+    await refreshItemsKind('claim16');
     claimRender();
   } catch (err) {
     console.error(err);
@@ -4209,9 +4430,11 @@ function countCibtpDaysInExercise(leave, exStart, exEnd) {
   const s = String(leave?.start || '');
   const e = String(leave?.end || s);
   if (!s || !e || e < exStart || s > exEnd) return 0;
-  if (s >= exStart && e <= exEnd) return Number(leave.days) || 0;
   const clampedStart = s < exStart ? exStart : s;
   const clampedEnd = e > exEnd ? exEnd : e;
+  // §5.6 : toujours recalculer depuis l'expansion des dates — le champ
+  // `days` saisi à la main peut différer et fausser la répartition entre
+  // exercices à cheval sur le 30 avril / 1er mai.
   return expandCibtpDates(clampedStart, clampedEnd).length;
 }
 
@@ -4510,7 +4733,7 @@ on('cpPayForm', 'submit', async (e) => {
   if (btn) btn.disabled = true;
   try {
     await saveItem({ kind: 'cppay16', date: $('cpPayDate').value, net: Number($('cpPayNet').value) });
-    items = await getAllItems();
+    await refreshItemsKind('cppay16');
     e.target.reset();
     renderCibtp();
   } catch (err) {
@@ -4856,7 +5079,7 @@ async function hydrateTravelPlanningSites(year, seq) {
 
 function updateTravelSummaries(year) {
   const months = getYearMonthsWithIsoWeeks(year);
-  const gdRateVal = Number(settings.gdRate) || 84;
+  const gdRateVal = settingOrDefault('gdRate');
   const statusCounts = Object.fromEntries(DEP_STATUSES.map((s) => [s.id, 0]));
 
   let yearGites = 0;
@@ -6161,8 +6384,8 @@ on('adminDocForm', 'submit', async (e) => {
   if (btn) btn.disabled = true;
   try {
     const newId = await saveItem({ kind: 'admindoc', title: $('adminDocTitle').value.trim(), cat: $('adminDocCat').value, fileName: f.name, date: isoDate() });
-    await savePrivateFile(newId, f).catch((err) => console.warn('Synchronisation cloud du document administratif impossible, copie locale conservée :', err));
-    items = await getAllItems();
+    await savePrivateFile(newId, f).catch((err) => notifyPrivateCloudFailure('Document administratif', err));
+    await refreshItemsKind('admindoc');
     e.target.reset();
     renderAdminDocs();
   } catch (err) {
@@ -6233,7 +6456,7 @@ window.saveTrackAccess = async (id) => {
   if (Boolean(s) !== Boolean(e)) { alert('Renseigne les deux horaires ou laisse les deux vides.'); return; }
   try {
     await updateItem(id, { trackStart: s, trackEnd: e, trackHours: calcDuration(s, e) });
-    items = await getAllItems();
+    await refreshItemsKind('time');
     alert('Accès aux voies enregistré.');
   } catch (err) {
     console.error(err);
@@ -6421,7 +6644,7 @@ window.saveDaily29 = async (id) => {
   if (Boolean(a) !== Boolean(b)) { alert('Renseigne les deux horaires d’accès.'); return; }
   try {
     await updateItem(id, { trackStart: a, trackEnd: b, trackHours: calcDuration(a, b), report29: { ...rs[0], installations: rs } });
-    items = await getAllItems();
+    await refreshItemsKind('time');
     $('dailyEditor29').replaceChildren();
     renderAll();
     alert('Rapport enregistré.');
@@ -6542,7 +6765,7 @@ function build31(forceRegenerate = false) {
   }
 
   if (wrap) wrap.classList.remove('hidden');
-  const html = ed ? ed.innerHTML : '';
+  const html = ed ? sanitizeReportHtml(ed.innerHTML) : '';
   const body = ed ? (ed.innerText || '').trim() : '';
   return { html, body, a, b };
 }
@@ -6598,9 +6821,9 @@ on('siteForm', 'submit', async (e) => {
     const f = $('sFile').files[0];
     const newId = await saveItem({ kind: 'site', date: $('sDate').value, name: $('sName').value.trim(), type: $('sType').value, note: $('sNote').value.trim(), fileName: f ? f.name : '' });
     if (f) {
-      await savePrivateFile(newId, f).catch((err) => console.warn('Synchronisation cloud du fichier chantier impossible, copie locale conservée :', err));
+      await savePrivateFile(newId, f).catch((err) => notifyPrivateCloudFailure('Fichier chantier', err));
     }
-    items = await getAllItems();
+    await refreshItemsKind('site');
     e.target.reset();
     $('sDate').value = isoDate();
     renderSites();
@@ -6650,6 +6873,9 @@ function timeEntrySignature(x) {
     x.pmStart || '',
     x.pmEnd || '',
     extractExactCode3(x.siteCode) || '',
+    String(x.site || '').trim(),
+    String(x.cibtpId || ''),
+    String(x.report29 || ''),
     Boolean(x.gd21),
     Boolean(x.meal21),
     Number(x.routeHours) || 0,
@@ -6682,9 +6908,22 @@ async function deduplicateIdenticalTimeEntries() {
   }
 
   if (toDelete.length) {
+    // §6.2 : plus de suppression silencieuse — les doublons partent en
+    // corbeille locale (restaurables depuis Paramètres) et l'utilisateur
+    // est prévenu au démarrage.
+    const removed = timeRows.filter((x) => toDelete.includes(x.id));
+    try {
+      const trash = readDedupTrash();
+      trash.push({ deletedAt: new Date().toISOString(), entries: removed });
+      localStorage.setItem(dedupTrashKey(), JSON.stringify(trash.slice(-5)));
+    } catch (err) {
+      console.warn('Corbeille des doublons indisponible :', err);
+    }
     await deleteItemsBatch(toDelete);
-    items = await getAllItems();
+    await refreshItemsKind('time');
+    return removed.length;
   }
+  return 0;
 }
 
 function updateSettingsPreview() {
@@ -6698,7 +6937,7 @@ function updateSettingsPreview() {
   el.innerHTML = `Base brute mensuelle (151,67 h) : <b style="color:var(--peach);">${money(baseBrut)}</b> · Brut journalier (7 h) : <b>${money(dayBrut)}</b> · Majoration nuit (+${nr} %) : <b>+${money(nightBonusH)} / h</b>`;
 }
 
-['rate', 'nightRate', 'gdRate', 'mealRate'].forEach((id) => {
+['rate', 'nightRate', 'gdRate', 'mealRate', 'netCoef'].forEach((id) => {
   on(id, 'input', updateSettingsPreview);
 });
 
@@ -6710,7 +6949,10 @@ window.removeEntry = async (id) => {
   if (!confirm(confirmMsg)) return;
   try {
     await deleteItem(id);
-    await deletePrivateFile(id).catch(() => {});
+    const delRes = await deletePrivateFile(id).catch(() => ({ cloudDeleted: false }));
+    if (delRes && delRes.cloudDeleted === false) {
+      alert('Élément supprimé sur cet appareil, mais la suppression du fichier en ligne a échoué (connexion ?). Elle sera retentée automatiquement au prochain démarrage connecté.');
+    }
     if (editingTimeId === id) {
       resetTimeForm();
     }
@@ -6740,12 +6982,19 @@ on('saveSettings', 'click', async () => {
     return;
   }
 
+  const netCoefVal = $('netCoef') ? parseDecimal($('netCoef').value, NaN) : Number(settings.netCoef);
+  if (!Number.isFinite(netCoefVal) || netCoefVal <= 0 || netCoefVal > 1) {
+    alert('Le coefficient « net estimé » doit être un nombre entre 0 et 1 (ex. 0,75 pour 75 % du brut).');
+    return;
+  }
   const nextSettings = {
     ...settings,
     rate,
     nightRate,
     gdRate,
-    mealRate
+    mealRate,
+    netCoef: netCoefVal,
+    netCoefSince: netCoefVal !== Number(settings.netCoef) ? isoDate() : (settings.netCoefSince || '')
   };
   try {
     await saveSettingsToStorage(nextSettings);
@@ -6758,21 +7007,79 @@ on('saveSettings', 'click', async () => {
   }
 });
 
+// §1.6 : chiffrement optionnel de la sauvegarde (WebCrypto AES-GCM,
+// mot de passe → PBKDF2). Le fichier chiffré est illisible sans le mot de
+// passe ; l'import le reconnaît tout seul.
+function bytesToB64(buf) {
+  const bytes = new Uint8Array(buf);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 32768) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + 32768));
+  }
+  return btoa(bin);
+}
+async function deriveBackupKey(password, salt, iterations, usages) {
+  const keyMat = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' },
+    keyMat,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    usages
+  );
+}
+async function encryptBackupJson(plainText, password) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const iterations = 150000;
+  const key = await deriveBackupKey(password, salt, iterations, ['encrypt']);
+  const cipher = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(plainText));
+  return {
+    app: 'MON ESPACE PRO',
+    version: 4,
+    encrypted: true,
+    kdf: 'PBKDF2-SHA256',
+    iterations,
+    salt: bytesToB64(salt),
+    iv: bytesToB64(iv),
+    data: bytesToB64(cipher)
+  };
+}
+async function decryptBackupJson(pkg, password) {
+  const key = await deriveBackupKey(password, decodeBase64Block(pkg.salt), Number(pkg.iterations) || 150000, ['decrypt']);
+  const plain = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: decodeBase64Block(pkg.iv) },
+    key,
+    decodeBase64Block(pkg.data)
+  );
+  return new TextDecoder().decode(plain);
+}
+
 on('exportBtn', 'click', async () => {
   const btn = $('exportBtn');
   const oldLabel = btn ? btn.textContent : '';
   try {
     if (btn) { btn.disabled = true; btn.textContent = 'Préparation de la sauvegarde…'; }
     const uid = currentUser?.uid || '';
+    // §6.5 : chaque source en échec est NOMMÉE — fini la sauvegarde
+    // partielle étiquetée « complète ».
+    const failedSources = [];
     const [freshItems, freshSettings, localEntries, plannings, docs] = await Promise.all([
-      getAllItems(),
-      loadSettings(),
-      listLocalFiles().catch(() => []),
-      getSharedPlannings().catch(() => []),
-      getSharedDocs().catch(() => [])
+      getAllItems().catch(() => { failedSources.push('les données'); return items; }),
+      loadSettings().catch(() => { failedSources.push('les réglages'); return settings; }),
+      listLocalFiles().catch(() => { failedSources.push('les fichiers locaux'); return []; }),
+      getSharedPlannings().catch(() => { failedSources.push('les plannings communs'); return []; }),
+      getSharedDocs().catch(() => { failedSources.push('les documents communs'); return []; })
     ]);
+    // §7.1 : au-delà de ~20 Mo de fichiers, proposer les « données seules »
+    // (l'assemblage en mémoire du JSON géant peut tuer l'onglet iPhone).
+    const totalLocalBytes = localEntries.reduce((n, e) => n + (Number(e.file?.size) || 0), 0);
+    let includeFiles = true;
+    if (totalLocalBytes > 20 * 1024 * 1024) {
+      includeFiles = confirm(`Ta sauvegarde contient environ ${Math.round(totalLocalBytes / 1048576)} Mo de fichiers : sur iPhone, l'export complet peut échouer par manque de mémoire.\n\nOK = tenter quand même la sauvegarde complète (avec fichiers).\nAnnuler = sauvegarde « données seules » (sans les fichiers — ils restent dans le cloud).`);
+    }
     const localFiles = [];
-    for (const entry of localEntries) {
+    for (const entry of includeFiles ? localEntries : []) {
       const rawKey = String(entry?.id || '');
       if (!rawKey || rawKey.startsWith('shared_') || !entry.file) continue;
       let key = rawKey;
@@ -6786,39 +7093,48 @@ on('exportBtn', 'click', async () => {
         dataBase64: await fileToBase64(entry.file)
       });
     }
-    try {
-      const localKeys = new Set(localFiles.map((lf) => String(lf.key)));
-      for (const meta of await listPrivateFilesMeta()) {
-        if (!meta || !meta.id || localKeys.has(String(meta.id))) continue;
-        const dataBase64 = await getPrivateFileBase64(meta.id).catch(() => '');
-        if (!dataBase64) continue;
-        localFiles.push({
-          key: String(meta.id),
-          name: meta.fileName || 'fichier',
-          type: meta.type || 'application/octet-stream',
-          size: Number(meta.size) || 0,
-          dataBase64
-        });
+    if (includeFiles) {
+      try {
+        const localKeys = new Set(localFiles.map((lf) => String(lf.key)));
+        for (const meta of await listPrivateFilesMeta()) {
+          if (!meta || !meta.id || localKeys.has(String(meta.id))) continue;
+          const dataBase64 = await getPrivateFileBase64(meta.id).catch(() => '');
+          if (!dataBase64) {
+            if (!failedSources.includes('certains fichiers privés du cloud')) failedSources.push('certains fichiers privés du cloud');
+            continue;
+          }
+          localFiles.push({
+            key: String(meta.id),
+            name: meta.fileName || 'fichier',
+            type: meta.type || 'application/octet-stream',
+            size: Number(meta.size) || 0,
+            dataBase64
+          });
+        }
+      } catch (err) {
+        console.warn('Récupération des fichiers privés cloud pour la sauvegarde incomplète :', err);
+        failedSources.push('les fichiers privés du cloud');
       }
-    } catch (err) {
-      console.warn('Récupération des fichiers privés cloud pour la sauvegarde incomplète :', err);
     }
     const sharedPlanningsBackup = [];
     for (const plan of plannings) {
-      sharedPlanningsBackup.push({ ...plan, dataBase64: await getChunksBase64(sharedPlanningsRef(), plan.id).catch(() => '') });
+      sharedPlanningsBackup.push({ ...plan, dataBase64: includeFiles ? await getChunksBase64(sharedPlanningsRef(), plan.id).catch(() => { if (!failedSources.includes('le contenu PDF des plannings communs')) failedSources.push('le contenu PDF des plannings communs'); return ''; }) : '' });
     }
     const sharedDocsBackup = [];
     for (const doc of docs) {
-      sharedDocsBackup.push({ ...doc, dataBase64: doc.hasPdf ? await getChunksBase64(sharedDocsRef(), doc.id).catch(() => '') : '' });
+      sharedDocsBackup.push({ ...doc, dataBase64: doc.hasPdf && includeFiles ? await getChunksBase64(sharedDocsRef(), doc.id).catch(() => { if (!failedSources.includes('le contenu PDF des documents communs')) failedSources.push('le contenu PDF des documents communs'); return ''; }) : '' });
     }
     let invitesBackup = [];
     if (typeof isAdmin === 'function' && isAdmin()) {
-      invitesBackup = await getInvites().catch(() => []);
+      invitesBackup = await getInvites().catch(() => { failedSources.push('les invitations'); return []; });
     }
+    const isComplete = failedSources.length === 0 && includeFiles;
     const payload = {
       app: 'MON ESPACE PRO',
       version: 4,
-      complete: true,
+      complete: isComplete,
+      missingSources: failedSources,
+      filesIncluded: includeFiles,
       exportedAt: new Date().toISOString(),
       profile: userProfile || null,
       settings: freshSettings,
@@ -6828,9 +7144,24 @@ on('exportBtn', 'click', async () => {
       sharedDocs: sharedDocsBackup,
       invites: invitesBackup
     };
-    const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
-    downloadBlob(`mon-espace-pro-sauvegarde-complete-${isoDate()}.json`, blob);
-    alert(`Sauvegarde complète exportée : ${freshItems.length} données, ${localFiles.length} fichiers privés, ${sharedPlanningsBackup.length} plannings communs, ${sharedDocsBackup.length} documents communs. Garde ce fichier en lieu sûr, il contient ta signature et tes documents.`);
+    let outText = JSON.stringify(payload);
+    let encrypted = false;
+    if (window.crypto?.subtle && confirm('Chiffrer cette sauvegarde avec un mot de passe ?\n\nChiffrée, elle est illisible sans le mot de passe (à ne pas perdre : sans lui, la sauvegarde est irrécupérable).')) {
+      const pwd = prompt('Mot de passe de la sauvegarde (6 caractères minimum) :');
+      if (pwd && pwd.length >= 6) {
+        outText = JSON.stringify(await encryptBackupJson(outText, pwd));
+        encrypted = true;
+      } else if (pwd) {
+        alert('Mot de passe trop court : la sauvegarde part sans chiffrement.');
+      }
+    }
+    const blob = new Blob([outText], { type: 'application/json' });
+    downloadBlob(`mon-espace-pro-sauvegarde-${isComplete ? 'complete' : 'partielle'}-${isoDate()}.json`, blob);
+    if (isComplete) {
+      alert(`Sauvegarde complète exportée${encrypted ? ' (chiffrée)' : ''} : ${freshItems.length} données, ${localFiles.length} fichiers privés, ${sharedPlanningsBackup.length} plannings communs, ${sharedDocsBackup.length} documents communs. Garde ce fichier en lieu sûr, il contient ta signature et tes documents.`);
+    } else {
+      alert(`⚠ Sauvegarde PARTIELLE exportée : ${failedSources.length ? `sources en échec : ${failedSources.join(', ')}.` : ''}${includeFiles ? '' : ' Fichiers non inclus (sauvegarde « données seules »).'} Ne la considère pas comme une sauvegarde complète — réessaie connecté pour les sources manquantes.`);
+    }
   } catch (err) {
     console.error(err);
     alert(`Export impossible : ${err.message || err}`);
@@ -6838,6 +7169,30 @@ on('exportBtn', 'click', async () => {
     if (btn) { btn.disabled = false; btn.textContent = oldLabel; }
   }
 });
+
+// §7.3 : validation d'une entrée importée (kind, formats de dates et de
+// mois, champs numériques) — une entrée invalide est rejetée et comptée,
+// jamais écrite telle quelle dans Firestore.
+function validateImportEntry(entry) {
+  if (!entry || typeof entry !== 'object' || typeof entry.kind !== 'string' || !entry.kind) return null;
+  const e = { ...entry };
+  // Format ET existence réelle de la date (2026-13-40 doit être rejeté,
+  // pas seulement mal formé).
+  const isRealDate = (v) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v));
+    if (!m) return false;
+    const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    return dt.getFullYear() === Number(m[1]) && dt.getMonth() === Number(m[2]) - 1 && dt.getDate() === Number(m[3]);
+  };
+  for (const f of ['date', 'start', 'end']) {
+    if (e[f] != null && e[f] !== '' && !isRealDate(e[f])) return null;
+  }
+  if (e.month != null && e.month !== '' && !/^\d{4}-(0[1-9]|1[0-2])$/.test(String(e.month))) return null;
+  for (const f of ['hours', 'overtimeHours', 'absenceHours', 'net', 'routeHours', 'days']) {
+    if (e[f] != null && e[f] !== '' && !Number.isFinite(Number(e[f]))) return null;
+  }
+  return e;
+}
 
 function importEntryDedupKey(x) {
   if (!x || typeof x !== 'object' || !x.kind) return '';
@@ -6853,7 +7208,9 @@ function importEntryDedupKey(x) {
     case 'dep_week': return x.weekStart ? `dep_week:${x.weekStart}` : '';
     case 'dep_month': return x.month ? `dep_month:${x.month}` : '';
     case 'dep_year': return x.year ? `dep_year:${x.year}` : '';
-    default: return '';
+    // §7.4 : clé de repli pour les kinds inconnus/futurs (avant : aucune
+    // clé → doublons à chaque réimport).
+    default: return `auto:${x.kind}:${x.date || x.month || ''}|${x.title || x.name || ''}|${x.fileName || ''}|${x.start || ''}`;
   }
 }
 
@@ -6861,9 +7218,25 @@ on('importFile', 'change', async (e) => {
   const f = e.target.files[0];
   if (!f) return;
   try {
-    const data = JSON.parse(await f.text());
+    let data = JSON.parse(await f.text());
+    // §1.6 : sauvegarde chiffrée → demander le mot de passe.
+    if (data && data.encrypted) {
+      const pwd = prompt('Cette sauvegarde est chiffrée. Mot de passe :');
+      if (!pwd) throw new Error('Import annulé (mot de passe requis).');
+      data = JSON.parse(await decryptBackupJson(data, pwd));
+    }
     if (!data || typeof data !== 'object' || (data.items !== undefined && !Array.isArray(data.items))) {
       throw new Error('Format JSON invalide');
+    }
+    // §7.3 : en-tête vérifié — provenance et version du format.
+    if (data.app !== 'MON ESPACE PRO') {
+      throw new Error("Ce fichier n'est pas une sauvegarde MON ESPACE PRO.");
+    }
+    if (Number(data.version) > 4) {
+      throw new Error('Cette sauvegarde vient d’une version plus récente du site : mets d’abord le site à jour, puis réimporte.');
+    }
+    if (data.complete === false) {
+      if (!confirm('⚠ Cette sauvegarde est marquée PARTIELLE (des sources avaient échoué à l’export). L’importer quand même ?')) return;
     }
     const existingByKey = new Map();
     for (const entry of items) {
@@ -6872,8 +7245,10 @@ on('importFile', 'change', async (e) => {
     }
     const idMap = new Map();
     const filteredItems = [];
-    for (const entry of (data.items || [])) {
-      if (!entry || typeof entry !== 'object' || !entry.kind) continue;
+    let rejectedEntries = 0;
+    for (const rawEntry of (data.items || [])) {
+      const entry = validateImportEntry(rawEntry);
+      if (!entry) { rejectedEntries++; continue; }
       const key = importEntryDedupKey(entry);
       const existing = key ? existingByKey.get(key) : null;
       if (existing) {
@@ -6887,13 +7262,22 @@ on('importFile', 'change', async (e) => {
     if (filteredItems.length) {
       await importItemsBatch(filteredItems, true);
     }
+    // §7.2 : compteurs honnêtes — un fichier en échec n'est pas compté
+    // comme restauré, et l'utilisateur sait qu'il peut relancer le même
+    // fichier sans créer de doublons.
     let restoredFiles = 0;
+    let failedFiles = 0;
     for (const lf of (Array.isArray(data.localFiles) ? data.localFiles : [])) {
       if (!lf || !lf.key || !lf.dataBase64) continue;
       const targetKey = idMap.get(String(lf.key)) || String(lf.key);
       if (targetKey.startsWith('shared_')) continue;
-      await savePrivateFile(targetKey, base64ToFile(lf.dataBase64, lf.name, lf.type)).catch(() => {});
-      restoredFiles++;
+      try {
+        await savePrivateFile(targetKey, base64ToFile(lf.dataBase64, lf.name, lf.type));
+        restoredFiles++;
+      } catch (err) {
+        console.warn('Restauration du fichier privé impossible :', lf.key, err);
+        failedFiles++;
+      }
     }
     let restoredPlannings = 0;
     if (Array.isArray(data.sharedPlannings) && data.sharedPlannings.length) {
@@ -6953,7 +7337,7 @@ on('importFile', 'change', async (e) => {
     await deduplicateIdenticalTimeEntries().catch((err) => console.warn('Nettoyage doublons impossible :', err));
     await syncExistingPointagesWithPlanning();
     renderAll();
-    alert(`Import terminé : ${filteredItems.length} données restaurées, ${restoredFiles} fichiers privés, ${restoredPlannings} plannings communs, ${restoredDocs} documents communs.`);
+    alert(`Import terminé : ${filteredItems.length} données restaurées, ${restoredFiles} fichiers privés, ${restoredPlannings} plannings communs, ${restoredDocs} documents communs.${rejectedEntries ? `\n⚠ ${rejectedEntries} entrée(s) invalide(s) rejetée(s) (format non reconnu).` : ''}${failedFiles ? `\n⚠ ${failedFiles} fichier(s) privé(s) en échec : tu peux relancer le même fichier de sauvegarde, aucun doublon ne sera créé.` : ''}`);
   } catch (err) {
     console.error(err);
     alert('Fichier de sauvegarde invalide ou import impossible.');
@@ -7047,6 +7431,14 @@ on('bugReportForm', 'submit', async (e) => {
 async function initApp() {
   const seq = ++initAppSeq;
   try {
+    // §9.1 : si Firebase n'a pas pu démarrer (CDN injoignable), message
+    // explicite au lieu d'un écran figé.
+    if (!window.__MEP_FIREBASE_OK) {
+      alert('Le site n’a pas pu charger ses bibliothèques (connexion réseau ou service temporairement indisponible). Tes données sont intactes : vérifie ta connexion puis recharge la page.');
+      return;
+    }
+    // §4.1 : demander un stockage local persistant (anti-purge iOS).
+    requestPersistentStorage().catch(() => {});
     userProfile = await loadUserProfile();
     if (seq !== initAppSeq) return;
     applyRoleUI();
@@ -7061,16 +7453,31 @@ async function initApp() {
     items = await getAllItems();
     if (seq !== initAppSeq) return;
 
+    let dedupRemoved = 0;
     try {
-      await deduplicateIdenticalTimeEntries();
+      dedupRemoved = await deduplicateIdenticalTimeEntries() || 0;
     } catch (err) {
       console.warn('Nettoyage automatique des doublons impossible :', err);
+    }
+    if (seq !== initAppSeq) return;
+
+    // §3.5 : rejouer les suppressions cloud en attente avant tout le reste.
+    try {
+      await replayPendingPrivateDeletions();
+    } catch (err) {
+      console.warn('Rejeu des suppressions cloud en attente impossible :', err);
     }
     if (seq !== initAppSeq) return;
 
     try {
       const mig = await migrateLocalPrivateFilesToCloud(items.map((x) => x.id));
       if (mig.uploaded) console.info(`Migration cloud : ${mig.uploaded} fichier(s) privé(s) local(aux) remonté(s) vers le cloud.`);
+      // §3.4 : état de synchro visible dans Paramètres.
+      window.__MEP_SYNC_STATUS = {
+        orphans: mig.orphans?.length || 0,
+        failed: mig.failed?.length || 0,
+        pendingDeletions: readPendingPrivateDeletions().length
+      };
     } catch (err) {
       console.warn('Migration cloud des fichiers privés locaux impossible pour le moment :', err);
     }
@@ -7111,6 +7518,7 @@ async function initApp() {
     setVal('nightRate', settings.nightRate);
     setVal('gdRate', settings.gdRate);
     setVal('mealRate', settings.mealRate);
+    setVal('netCoef', settings.netCoef);
     updateSettingsPreview();
 
     const today = isoDate();
@@ -7139,6 +7547,12 @@ async function initApp() {
       openPlanPdf(initialPlan.id, { scroll: false });
     } else {
       resetPlanViewer();
+    }
+
+    updateSyncStatusUI();
+    // §6.2 : prévenir quand des doublons ont été mis en corbeille.
+    if (dedupRemoved > 0) {
+      alert(`${dedupRemoved} pointage(s) en double exact ont été retirés automatiquement. Ils sont conservés en corbeille et restaurables depuis Paramètres → État de synchronisation.`);
     }
 
     const initialPage = pageFromHash();

@@ -10,9 +10,37 @@ const firebaseConfig = {
   appId: "1:633229817507:web:40774c49cbc84e7cb17116"
 };
 
-firebase.initializeApp(firebaseConfig);
-const auth = firebase.auth();
-const firestore = firebase.firestore();
+// §9.1 (rapport 2026-12-23) : garde d'amorçage. Si le CDN Firebase ne charge
+// pas, on ne laisse pas tout le code mourir sans message : on pose un drapeau
+// que l'écran d'accueil transforme en message explicite avec bouton Réessayer.
+let auth = null;
+let firestore = null;
+window.__MEP_FIREBASE_OK = false;
+try {
+  if (!window.firebase || typeof firebase.initializeApp !== 'function') {
+    throw new Error('Bibliothèque Firebase introuvable (CDN injoignable).');
+  }
+  firebase.initializeApp(firebaseConfig);
+  auth = firebase.auth();
+  firestore = firebase.firestore();
+  window.__MEP_FIREBASE_OK = true;
+  // §2.4 : persistance hors-ligne Firestore (cache local + file d'écriture).
+  // Échec toléré (Safari privé, multi-onglets…) : l'app continue en ligne.
+  try {
+    window.__MEP_PERSISTENCE = firestore
+      .enablePersistence({ synchronizeTabs: true })
+      .then(() => true)
+      .catch((err) => {
+        console.warn('Persistance hors-ligne Firestore non activée :', err && err.code);
+        return false;
+      });
+  } catch (err) {
+    console.warn('Persistance hors-ligne Firestore indisponible :', err);
+  }
+} catch (err) {
+  console.error('Démarrage Firebase impossible :', err);
+  window.__MEP_BOOT_ERROR = err;
+}
 
 const DEFAULT_SETTINGS = {
   rate: 14.4884,
@@ -20,6 +48,8 @@ const DEFAULT_SETTINGS = {
   gdRate: 84,
   mealRate: 17,
   annualTarget: 1607,
+  netCoef: 0.75,
+  netCoefSince: '',
   annualPeriods: {},
   cibtpAllowances: {},
   customTasks30: [],
@@ -171,6 +201,13 @@ async function getAllItems() {
   return snap.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
 }
 
+// §2.1 : relecture ciblée — après une écriture, on ne relit que le kind
+// touché au lieu de toute la collection (coût et lenteur croissants sinon).
+async function getItemsByKind(kind) {
+  const snap = await userItemsRef().where('kind', '==', String(kind)).get();
+  return snap.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
+}
+
 async function saveItem(item) {
   const data = { ...item };
   delete data.id;
@@ -224,7 +261,9 @@ async function loadSettings() {
 }
 
 async function saveSettingsToStorage(newSettings) {
-  await userSettingsRef().set(newSettings);
+  // §2.6 : merge pour ne pas écraser les champs écrits depuis un autre
+  // appareil (cumul annuel mis à jour sur l'iPhone, réglage changé sur PC…).
+  await userSettingsRef().set(newSettings, { merge: true });
 }
 
 function annualPeriodYearForDate(isoDateStr) {
@@ -234,24 +273,11 @@ function annualPeriodYearForDate(isoDateStr) {
   return m < 10 ? y - 1 : y;
 }
 
-async function saveAnnualCumulIfNewer(currentSettings, { base, date, source = 'pdf' }) {
+async function saveAnnualCumulIfNewer(currentSettings, { base, date, source = 'pdf', force = false }) {
   const numBase = Number(base);
   const periodYear = annualPeriodYearForDate(date);
   if (!Number.isFinite(numBase) || numBase < 0 || periodYear === null) {
     return { updated: false, reason: 'invalid', settings: currentSettings };
-  }
-
-  const periods = { ...(currentSettings.annualPeriods || {}) };
-  const existing = periods[periodYear];
-
-  if (existing && existing.date && existing.date > date) {
-    return {
-      updated: false,
-      reason: 'older',
-      periodYear,
-      existing,
-      settings: currentSettings
-    };
   }
 
   const entry = {
@@ -260,26 +286,43 @@ async function saveAnnualCumulIfNewer(currentSettings, { base, date, source = 'p
     source,
     updatedAt: new Date().toISOString()
   };
-  periods[periodYear] = entry;
 
+  // §2.6 : transaction sur le document réglages — on relit la version cloud
+  // la plus fraîche au lieu de repartir de l'objet en mémoire (périmé si un
+  // autre appareil a écrit entre-temps). §5.5 : `force` permet d'écraser un
+  // cumul plus récent après confirmation explicite de l'utilisateur.
+  let outcome = null;
+  await firestore.runTransaction(async (tx) => {
+    const snap = await tx.get(userSettingsRef());
+    const cloud = snap.exists ? snap.data() : {};
+    const periods = { ...(cloud.annualPeriods || {}) };
+    const existing = periods[periodYear];
+    if (!force && existing && existing.date && existing.date > date) {
+      outcome = { updated: false, reason: 'older', periodYear, existing };
+      return;
+    }
+    periods[periodYear] = entry;
+    tx.set(userSettingsRef(), { annualPeriods: periods }, { merge: true });
+    outcome = { updated: true, reason: 'saved', periodYear, entry };
+  });
+
+  if (!outcome || !outcome.updated) {
+    return { ...(outcome || { updated: false, reason: 'invalid' }), settings: currentSettings };
+  }
   const nextSettings = {
     ...currentSettings,
-    annualPeriods: periods
+    annualPeriods: { ...(currentSettings.annualPeriods || {}), [periodYear]: entry }
   };
-  await saveSettingsToStorage(nextSettings);
-
-  return {
-    updated: true,
-    reason: 'saved',
-    periodYear,
-    entry,
-    settings: nextSettings
-  };
+  return { ...outcome, settings: nextSettings };
 }
 
 /* =========================================
    OUTILS PDF / BASE64 (FIRESTORE CHUNKS)
    ========================================= */
+// §2.2 : un champ texte Firestore est limité à 1 048 487 octets. Un chunk de
+// 500 000 caractères base64 (ASCII = 1 octet/car.) reste à ~50 % de la limite.
+// NE JAMAIS dépasser ~700 000 ici : au-delà, les écritures des gros fichiers
+// échoueraient avec INVALID_ARGUMENT, uniquement sur les gros fichiers.
 const PDF_CHUNK_SIZE = 500000; // Multiple de 4 pour décodage indépendant par bloc
 const inFlightSharedFiles = new Map();
 
@@ -318,17 +361,49 @@ function base64ChunksToPdfFile(chunks, fileName = 'document.pdf') {
   return base64ChunksToFile(chunks, fileName, 'application/pdf');
 }
 
-async function uploadPdfChunks(docRef, chunks) {
+async function uploadPdfChunks(docRef, chunks, collName = 'chunks') {
   for (let i = 0; i < chunks.length; i += 4) {
     await Promise.all(
       chunks.slice(i, i + 4).map((data, offset) => {
         const idx = i + offset;
-        return docRef.collection('chunks').doc(String(idx).padStart(4, '0')).set({
+        return docRef.collection(collName).doc(String(idx).padStart(4, '0')).set({
           index: idx,
           data
         });
       })
     );
+  }
+}
+
+async function deleteChunkCollection(docRef, collName) {
+  const snap = await docRef.collection(collName).get();
+  const refs = snap.docs.map((d) => d.ref);
+  for (let i = 0; i < refs.length; i += 450) {
+    const batch = firestore.batch();
+    refs.slice(i, i + 450).forEach((r) => batch.delete(r));
+    await batch.commit();
+  }
+}
+
+// §3.2 : empreinte de contenu (SHA-256 si disponible, repli FNV-1a 64 bits).
+// C'est elle — et plus le couple nom+taille — qui identifie un fichier.
+async function computeFileHash(file) {
+  try {
+    const buf = await file.arrayBuffer();
+    if (window.crypto?.subtle?.digest) {
+      const digest = await crypto.subtle.digest('SHA-256', buf);
+      return 'sha256:' + [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    }
+    let h1 = 0x811c9dc5;
+    let h2 = 0x1000193;
+    const bytes = new Uint8Array(buf);
+    for (let i = 0; i < bytes.length; i++) {
+      h1 = Math.imul(h1 ^ bytes[i], 0x01000193) >>> 0;
+      h2 = Math.imul(h2 + bytes[i], 0x85ebca6b) >>> 0;
+    }
+    return `fnv:${h1.toString(16)}-${h2.toString(16)}-${bytes.length}`;
+  } catch (err) {
+    return null;
   }
 }
 
@@ -450,7 +525,9 @@ async function publishSharedDoc({ type, ref, title, keys, text, pages, file }) {
     ref,
     title,
     keys: keys || '',
-    text: String(text || '').slice(0, 400000),
+    // §2.2 : troncature à 300 000 caractères (le texte accentué coûte 2-3
+    // octets/caractère en UTF-8 ; 400 000 caractères pouvaient dépasser 1 Mo).
+    text: String(text || '').slice(0, 300000),
     fileName: file ? file.name : '',
     pages: Number(pages) || 0,
     size: file ? (Number(file.size) || 0) : 0,
@@ -489,7 +566,12 @@ async function deleteSharedDoc(doc) {
 
 /* =========================================
    FICHIERS PRIVÉS UTILISATEUR (CLOUD FIRESTORE CHUNKS)
-   users/{uid}/private_files/{itemId} + sous-collection chunks
+   users/{uid}/private_files/{itemId} + sous-collections de chunks.
+   §3.1 : chaque envoi écrit ses chunks sous une NOUVELLE sous-collection
+   versionnée (chunks_v{n}) ; les métadonnées ne basculent qu'après succès
+   complet, puis l'ancienne version est supprimée. Un échec réseau ne peut
+   donc plus détruire la copie cloud saine. Les anciennes données (chunks
+   dans la sous-collection 'chunks', sans champ version) restent lisibles.
    Le navigateur ne garde qu'un cache local (IndexedDB ci-dessous).
    ========================================= */
 function userPrivateFilesRef() {
@@ -501,39 +583,61 @@ function privateFileRef(itemId) {
 }
 
 const inFlightPrivateFiles = new Map();
+// §3.7 : verrou d'envoi par item — deux envois concurrents du même fichier
+// ne peuvent plus s'entrelacer chunk à chunk.
+const privateUploadChains = new Map();
+function withPrivateUploadLock(itemId, fn) {
+  const key = String(itemId);
+  const prev = privateUploadChains.get(key) || Promise.resolve();
+  const run = prev.catch(() => {}).then(fn);
+  privateUploadChains.set(key, run);
+  run.finally(() => {
+    if (privateUploadChains.get(key) === run) privateUploadChains.delete(key);
+  });
+  return run;
+}
 
 async function uploadPrivateFileToCloud(itemId, file) {
-  const base64 = await fileToBase64(file);
-  const chunks = [];
-  for (let i = 0; i < base64.length; i += PDF_CHUNK_SIZE) {
-    chunks.push(base64.slice(i, i + PDF_CHUNK_SIZE));
-  }
-  const docRef = privateFileRef(itemId);
-  const payload = {
-    fileName: file.name || 'fichier',
-    type: file.type || 'application/octet-stream',
-    size: Number(file.size) || 0,
-    chunkCount: chunks.length,
-    updatedAt: new Date().toISOString()
-  };
-  try {
-    // Remplacement : purger les anciens chunks avant d'écrire les nouveaux
-    const oldSnap = await docRef.collection('chunks').get();
-    if (!oldSnap.empty) {
-      const refs = oldSnap.docs.map((d) => d.ref);
-      for (let i = 0; i < refs.length; i += 450) {
-        const batch = firestore.batch();
-        refs.slice(i, i + 450).forEach((r) => batch.delete(r));
-        await batch.commit();
-      }
+  return withPrivateUploadLock(itemId, async () => {
+    const base64 = await fileToBase64(file);
+    const chunks = [];
+    for (let i = 0; i < base64.length; i += PDF_CHUNK_SIZE) {
+      chunks.push(base64.slice(i, i + PDF_CHUNK_SIZE));
     }
-    if (chunks.length) await uploadPdfChunks(docRef, chunks);
-    await docRef.set(payload);
-  } catch (err) {
-    await deleteDocWithChunks(docRef).catch(() => {});
-    throw err;
-  }
-  return { id: String(itemId), ...payload };
+    const hash = await computeFileHash(file);
+    const docRef = privateFileRef(itemId);
+    const existing = await getPrivateFileMeta(itemId).catch(() => null);
+    const version = (Number(existing?.version) || 0) + 1;
+    const collName = `chunks_v${version}`;
+    const payload = {
+      fileName: file.name || 'fichier',
+      type: file.type || 'application/octet-stream',
+      size: Number(file.size) || 0,
+      chunkCount: chunks.length,
+      chunkColl: collName,
+      version,
+      hash: hash || '',
+      updatedAt: new Date().toISOString()
+    };
+    try {
+      if (chunks.length) await uploadPdfChunks(docRef, chunks, collName);
+      // Bascule seulement une fois les nouveaux chunks complets.
+      await docRef.set(payload);
+    } catch (err) {
+      // On nettoie UNIQUEMENT la nouvelle version partielle ; l'ancienne
+      // copie cloud reste intacte (§3.1).
+      await deleteChunkCollection(docRef, collName).catch(() => {});
+      throw err;
+    }
+    // Succès : supprimer les anciennes versions de chunks.
+    const oldColls = new Set(['chunks']);
+    if (existing?.chunkColl) oldColls.add(existing.chunkColl);
+    oldColls.delete(collName);
+    for (const old of oldColls) {
+      await deleteChunkCollection(docRef, old).catch(() => {});
+    }
+    return { id: String(itemId), ...payload };
+  });
 }
 
 async function getPrivateFileMeta(itemId) {
@@ -547,14 +651,20 @@ async function listPrivateFilesMeta() {
 }
 
 async function getPrivateFileBase64(itemId) {
-  return getChunksBase64(userPrivateFilesRef(), itemId);
+  const meta = await getPrivateFileMeta(itemId).catch(() => null);
+  const collName = meta?.chunkColl || 'chunks';
+  const snap = await privateFileRef(itemId)
+    .collection(collName)
+    .orderBy('index', 'asc')
+    .get();
+  return snap.docs.map((d) => d.data().data || '').join('');
 }
 
 async function downloadPrivateFileFromCloud(itemId, meta) {
   const info = meta || (await getPrivateFileMeta(itemId));
   if (!info) return null;
   const snap = await privateFileRef(itemId)
-    .collection('chunks')
+    .collection(info.chunkColl || 'chunks')
     .orderBy('index', 'asc')
     .get();
   if (snap.empty) return null;
@@ -571,8 +681,8 @@ async function savePrivateFile(itemId, file) {
 }
 
 // Lecture d'un fichier privé : le cloud fait foi. Le cache local n'est
-// utilisé que s'il correspond aux métadonnées cloud (nom + taille), ou
-// si le fichier n'existe pas encore dans le cloud (ancien fichier local
+// utilisé que si son empreinte (§3.2) correspond aux métadonnées cloud,
+// ou si le fichier n'existe pas encore dans le cloud (ancien fichier local
 // en attente de migration).
 async function getPrivateFile(itemId) {
   const cached = await getLocalPdf(itemId).catch(() => null);
@@ -583,8 +693,15 @@ async function getPrivateFile(itemId) {
     console.warn('Métadonnées cloud du fichier privé inaccessibles :', err);
   }
   if (!meta) return cached;
-  if (cached && cached.name === meta.fileName && Number(cached.size) === Number(meta.size)) {
-    return cached;
+  if (cached) {
+    if (meta.hash) {
+      const cachedMeta = await getLocalFileMeta(itemId).catch(() => null);
+      if (cachedMeta?.hash && cachedMeta.hash === meta.hash) return cached;
+      const cachedHash = await computeFileHash(cached);
+      if (cachedHash && cachedHash === meta.hash) return cached;
+    } else if (cached.name === meta.fileName && Number(cached.size) === Number(meta.size)) {
+      return cached; // métadonnées anciennes, sans empreinte : repli nom+taille
+    }
   }
   const key = String(itemId);
   if (inFlightPrivateFiles.has(key)) return inFlightPrivateFiles.get(key);
@@ -599,44 +716,155 @@ async function getPrivateFile(itemId) {
   return req;
 }
 
-async function deletePrivateFile(itemId) {
-  await deleteDocWithChunks(privateFileRef(itemId)).catch(() => {});
-  await deleteLocalPdf(itemId).catch(() => {});
+// §3.5 : la suppression cloud n'est plus avalée en silence. Si elle échoue,
+// l'item est mis en file de suppressions à rejouer au prochain démarrage
+// connecté, et l'appelant est prévenu (cloudDeleted: false).
+function pendingPrivateDeletionsKey() {
+  return `mep_pending_privdel_${currentUser?.uid || ''}`;
+}
+function readPendingPrivateDeletions() {
+  try {
+    const list = JSON.parse(localStorage.getItem(pendingPrivateDeletionsKey()) || '[]');
+    return Array.isArray(list) ? list.map(String) : [];
+  } catch (err) {
+    return [];
+  }
+}
+function writePendingPrivateDeletions(list) {
+  try {
+    localStorage.setItem(pendingPrivateDeletionsKey(), JSON.stringify([...new Set(list)]));
+  } catch (err) { /* stockage plein : la suppression locale reste faite */ }
 }
 
-// Migration automatique (premier lancement après la bascule cloud) :
-// remonte chaque fichier privé encore uniquement local vers Firestore.
-// Idempotent : l'identifiant du document cloud est l'identifiant de
-// l'élément (item), et un fichier déjà présent dans le cloud avec le
-// même nom et la même taille n'est pas ré-envoyé (aucun doublon).
+async function deletePrivateCloudFile(itemId) {
+  const docRef = privateFileRef(itemId);
+  const meta = await getPrivateFileMeta(itemId).catch(() => null);
+  const colls = new Set(['chunks']);
+  if (meta?.chunkColl) colls.add(meta.chunkColl);
+  for (const coll of colls) {
+    await deleteChunkCollection(docRef, coll);
+  }
+  await docRef.delete();
+}
+
+async function deletePrivateFile(itemId) {
+  let cloudDeleted = true;
+  try {
+    await deletePrivateCloudFile(itemId);
+    writePendingPrivateDeletions(readPendingPrivateDeletions().filter((x) => x !== String(itemId)));
+  } catch (err) {
+    cloudDeleted = false;
+    console.warn('Suppression cloud du fichier privé à retenter :', err);
+    writePendingPrivateDeletions([...readPendingPrivateDeletions(), String(itemId)]);
+  }
+  await deleteLocalPdf(itemId).catch(() => {});
+  return { cloudDeleted };
+}
+
+async function replayPendingPrivateDeletions() {
+  const pending = readPendingPrivateDeletions();
+  if (!pending.length) return { resolved: 0, remaining: 0 };
+  const remaining = [];
+  for (const itemId of pending) {
+    try {
+      await deletePrivateCloudFile(itemId);
+    } catch (err) {
+      remaining.push(itemId);
+    }
+  }
+  writePendingPrivateDeletions(remaining);
+  return { resolved: pending.length - remaining.length, remaining: remaining.length };
+}
+
+// Migration des anciens fichiers locaux vers le cloud (§3.3/§3.4) :
+// - marqueur persistant « migration v1 faite » par compte ;
+// - contrôle léger via l'index local (nom/taille/empreinte, sans relire
+//   les Blob) : après la première passe, un démarrage ne relit plus les
+//   contenus, il compare seulement les empreintes connues ;
+// - les fichiers dont l'élément n'existe plus sont signalés (orphans),
+//   jamais supprimés en silence.
 async function migrateLocalPrivateFilesToCloud(validItemIds = null) {
   const valid = validItemIds ? new Set([...validItemIds].map(String)) : null;
-  const entries = await listLocalFiles();
   const uid = currentUser?.uid || '';
+  const markerKey = `mep_privmig_v1_${uid}`;
+  const cloudStateKey = `mep_privmig_cloud_${uid}`;
+  let cloudState = {};
+  try { cloudState = JSON.parse(localStorage.getItem(cloudStateKey) || '{}') || {}; } catch (err) { cloudState = {}; }
+  const markerDone = (() => { try { return localStorage.getItem(markerKey) === '1'; } catch (err) { return false; } })();
+
+  let scan = listLocalFileIndexEntries();
+  let legacyFiles = null;
+  if (!scan.length) {
+    // Ancienne version : aucun index léger — une seule passe complète pour
+    // le reconstruire (les passes suivantes passeront par l'index).
+    legacyFiles = await listLocalFiles();
+    scan = legacyFiles.map((e) => ({
+      key: String(e?.id || ''),
+      meta: { name: e?.file?.name || e?.name || '', size: e?.file?.size || 0, hash: e?.hash || null }
+    }));
+  }
+
   let uploaded = 0;
   let already = 0;
   let skipped = 0;
-  for (const entry of entries) {
-    const rawKey = String(entry?.id || '');
-    if (!rawKey || rawKey.startsWith('shared_') || !entry.file) { skipped++; continue; }
+  const orphans = [];
+  const failed = [];
+  for (const entry of scan) {
+    const rawKey = String(entry?.key || '');
+    if (!rawKey || rawKey.startsWith('shared_')) continue;
     let key = rawKey;
     if (uid && rawKey.startsWith(`u_${uid}_`)) key = rawKey.slice(uid.length + 3);
     else if (rawKey.startsWith('u_')) { skipped++; continue; }
-    if (valid && !valid.has(key)) { skipped++; continue; }
+    if (valid && !valid.has(key)) { orphans.push(key); continue; }
+    const localHash = entry.meta?.hash || null;
+    if (markerDone && localHash && cloudState[key] === localHash) { already++; continue; }
     try {
       const meta = await getPrivateFileMeta(key).catch(() => null);
-      if (meta && meta.fileName === (entry.file.name || entry.name) && Number(meta.size) === Number(entry.file.size)) {
+      if (meta?.hash && localHash && meta.hash === localHash) {
+        cloudState[key] = localHash;
         already++;
         continue;
       }
-      await uploadPrivateFileToCloud(key, entry.file);
+      if (meta && !meta.hash && meta.fileName === entry.meta?.name && Number(meta.size) === Number(entry.meta?.size)) {
+        cloudState[key] = localHash || 'legacy';
+        already++;
+        continue;
+      }
+      const file = legacyFiles
+        ? (legacyFiles.find((e) => String(e?.id || '') === rawKey)?.file || null)
+        : await getLocalPdf(key);
+      if (!file) { skipped++; continue; }
+      const up = await uploadPrivateFileToCloud(key, file);
+      cloudState[key] = up.hash || localHash;
       uploaded++;
     } catch (err) {
       console.warn(`Migration cloud du fichier privé ${key} impossible pour le moment :`, err);
+      failed.push(key);
       skipped++;
     }
   }
-  return { uploaded, already, skipped, total: entries.length };
+  try {
+    localStorage.setItem(cloudStateKey, JSON.stringify(cloudState));
+    if (!failed.length) localStorage.setItem(markerKey, '1');
+  } catch (err) { /* index seulement : la passe suivante refera le contrôle */ }
+  return { uploaded, already, skipped, orphans, failed, total: scan.length };
+}
+
+// §4.1 : demander un stockage persistant (limite la purge iOS/Safari) et
+// permettre d'afficher l'occupation locale dans Paramètres.
+async function requestPersistentStorage() {
+  try {
+    if (navigator.storage?.persisted && (await navigator.storage.persisted())) return true;
+    if (navigator.storage?.persist) return await navigator.storage.persist();
+  } catch (err) { /* navigateur sans API : on continue */ }
+  return false;
+}
+
+async function getLocalStorageEstimate() {
+  try {
+    if (navigator.storage?.estimate) return await navigator.storage.estimate();
+  } catch (err) { /* idem */ }
+  return null;
 }
 
 /* =========================================
@@ -687,24 +915,94 @@ function openLocalPdfDB() {
   return localPdfDbPromise;
 }
 
+// §3.3/§4.2 : index léger des fichiers locaux (nom, taille, empreinte,
+// date) en localStorage — il permet les contrôles de migration/synchro
+// SANS relire les Blob depuis IndexedDB à chaque démarrage.
+function localFileIndexStorageKey() {
+  return `mep_local_file_index_${currentUser?.uid || ''}`;
+}
+function readLocalFileIndex() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(localFileIndexStorageKey()) || '{}');
+    return raw && typeof raw === 'object' ? raw : {};
+  } catch (err) {
+    return {};
+  }
+}
+function writeLocalFileIndex(index) {
+  try {
+    localStorage.setItem(localFileIndexStorageKey(), JSON.stringify(index));
+  } catch (err) { /* index perdu = simple re-contrôle au prochain passage */ }
+}
+function indexLocalFile(storageKey, meta) {
+  const index = readLocalFileIndex();
+  index[storageKey] = meta;
+  writeLocalFileIndex(index);
+}
+function unindexLocalFile(storageKey) {
+  const index = readLocalFileIndex();
+  if (storageKey in index) {
+    delete index[storageKey];
+    writeLocalFileIndex(index);
+  }
+}
+function listLocalFileIndexEntries() {
+  return Object.entries(readLocalFileIndex()).map(([key, meta]) => ({ key, meta }));
+}
+
+// §4.2 : on stocke le Blob + nom/type/taille/empreinte EXPLICITES plutôt
+// que l'objet File (Safari peut perdre nom/type au clonage structuré).
+// Les anciens enregistrements { file } restent lisibles.
 async function saveLocalPdf(docId, file) {
   const db = await openLocalPdfDB();
   const { primary } = resolveLocalPdfKeys(docId);
-  return new Promise((resolve, reject) => {
+  const hash = await computeFileHash(file).catch(() => null);
+  const record = {
+    id: primary,
+    v: 1,
+    blob: file,
+    name: file.name || 'fichier',
+    type: file.type || 'application/octet-stream',
+    size: Number(file.size) || 0,
+    hash: hash || '',
+    updatedAt: Date.now()
+  };
+  await new Promise((resolve, reject) => {
     const tx = db.transaction(PDF_STORE, 'readwrite');
-    tx.objectStore(PDF_STORE).put({ id: primary, file, name: file.name });
+    tx.objectStore(PDF_STORE).put(record);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
+  indexLocalFile(primary, {
+    name: record.name,
+    type: record.type,
+    size: record.size,
+    hash: record.hash,
+    updatedAt: record.updatedAt
+  });
+  if (primary.startsWith('shared_')) {
+    await pruneSharedLocalCache().catch(() => {});
+  }
 }
 
-async function getLocalPdf(docId) {
+function localRecordToFile(rec) {
+  if (!rec) return null;
+  if (rec.file) return rec.file; // ancien format { file }
+  if (rec.blob) {
+    return new File([rec.blob], rec.name || 'fichier', {
+      type: rec.type || rec.blob.type || 'application/octet-stream'
+    });
+  }
+  return null;
+}
+
+async function readLocalRecord(docId) {
   const db = await openLocalPdfDB();
   const { primary, legacy } = resolveLocalPdfKeys(docId);
   const readKey = (key) => new Promise((resolve, reject) => {
     const tx = db.transaction(PDF_STORE, 'readonly');
     const req = tx.objectStore(PDF_STORE).get(key);
-    req.onsuccess = () => resolve(req.result ? req.result.file : null);
+    req.onsuccess = () => resolve(req.result || null);
     req.onerror = () => reject(req.error);
   });
   const found = await readKey(primary);
@@ -712,10 +1010,28 @@ async function getLocalPdf(docId) {
   return await readKey(legacy);
 }
 
+async function getLocalPdf(docId) {
+  const rec = await readLocalRecord(docId);
+  return localRecordToFile(rec);
+}
+
+async function getLocalFileMeta(docId) {
+  const rec = await readLocalRecord(docId);
+  if (!rec) return null;
+  const file = rec.file || null;
+  return {
+    name: rec.name || file?.name || '',
+    type: rec.type || file?.type || '',
+    size: Number(rec.size ?? file?.size) || 0,
+    hash: rec.hash || '',
+    updatedAt: rec.updatedAt || 0
+  };
+}
+
 async function deleteLocalPdf(docId) {
   const db = await openLocalPdfDB();
   const { primary, legacy } = resolveLocalPdfKeys(docId);
-  return new Promise((resolve, reject) => {
+  await new Promise((resolve, reject) => {
     const tx = db.transaction(PDF_STORE, 'readwrite');
     const store = tx.objectStore(PDF_STORE);
     store.delete(primary);
@@ -723,6 +1039,19 @@ async function deleteLocalPdf(docId) {
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
+  unindexLocalFile(primary);
+  if (legacy) unindexLocalFile(legacy);
+}
+
+// §4.3 : éviction du cache des fichiers partagés — on ne garde que les
+// 10 plus récemment ouverts, le reste sera re-téléchargé depuis le cloud.
+async function pruneSharedLocalCache(keep = 10) {
+  const entries = listLocalFileIndexEntries()
+    .filter((e) => e.key.startsWith('shared_'))
+    .sort((a, b) => (b.meta?.updatedAt || 0) - (a.meta?.updatedAt || 0));
+  for (const entry of entries.slice(keep)) {
+    await deleteLocalPdf(entry.key).catch(() => {});
+  }
 }
 
 /* =========================================
@@ -730,12 +1059,20 @@ async function deleteLocalPdf(docId) {
    ========================================= */
 async function listLocalFiles() {
   const db = await openLocalPdfDB();
-  return new Promise((resolve, reject) => {
+  const records = await new Promise((resolve, reject) => {
     const tx = db.transaction(PDF_STORE, 'readonly');
     const req = tx.objectStore(PDF_STORE).getAll();
     req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
     req.onerror = () => reject(req.error);
   });
+  // Normalise les deux formats d'enregistrement vers { id, file, name, … }
+  return records.map((rec) => ({
+    id: rec.id,
+    file: localRecordToFile(rec),
+    name: rec.name || rec.file?.name || '',
+    hash: rec.hash || '',
+    updatedAt: rec.updatedAt || 0
+  })).filter((e) => e.file);
 }
 
 async function getChunksBase64(collectionRef, docId) {

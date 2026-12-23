@@ -1469,6 +1469,12 @@ footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: c
     overflow-x: clip;
     -webkit-tap-highlight-color: transparent;
   }
+  /* §11.1 (mobile uniquement) : 100dvh suit la barre d'adresse dynamique
+     de Safari iOS, contrairement à 100vh qui faisait « sauter » la zone. */
+  .sidebar {
+    min-height: calc(100dvh - 118px);
+    max-height: calc(100dvh - 118px);
+  }
   body {
     background-attachment: scroll;
     font-size: 14.5px;

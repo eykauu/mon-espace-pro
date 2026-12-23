@@ -1,0 +1,160 @@
+// ============================================================================
+// MON ESPACE PRO — Règles de sécurité Firestore (projet monespacepro-7d60b)
+// ============================================================================
+// ⚠ CE FICHIER N'EST PAS ACTIF TOUT SEUL : il doit être publié dans la
+// console Firebase (voir PUBLICATION-REGLES-FIRESTORE.md, procédure pas à
+// pas). Toute modification future des règles doit être faite ICI d'abord,
+// puis republiée — jamais l'inverse.
+//
+// MODÈLE DE RÔLES (validé par Maxime le 2026-12-23) :
+// - L'ADMIN (Maxime) publie les plannings partagés et le contenu de la bible
+//   technique, et gère les codes d'invitation.
+// - Chaque UTILISATEUR (employé) dépose SES PROPRES fiches de paye et
+//   documents privés dans SON espace : écriture libre sur ses propres
+//   données (users/{son uid}/**), et sur rien d'autre.
+// - Le COMMUN (plannings partagés, bible technique) est lisible par tous
+//   les membres connectés, modifiable par l'admin seulement.
+// - AUCUN utilisateur (pas même l'admin via l'app) ne peut lire les
+//   fichiers privés d'un autre : private_files est verrouillé sur le uid,
+//   sans exception.
+// - Le champ « role » d'un profil ne peut JAMAIS être créé/modifié par le
+//   client avec une autre valeur que « user » : seul un passage manuel
+//   dans la console Firebase peut nommer un admin. C'est CE point qui rend
+//   le rôle réel — dans le code, isAdmin() ne fait que de l'affichage.
+//
+// Rappel exploitation (§2.3 de l'analyse) : ne jamais supprimer un document
+// à PDF (planning, bible, fichier privé) directement dans la console — ses
+// chunks resteraient orphelins et facturés. Supprimer depuis l'app.
+// ============================================================================
+
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isSelf(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', 'user') == 'admin';
+    }
+
+    // ------------------------------------------------------------------
+    // Profils : users/{uid}
+    // ------------------------------------------------------------------
+    match /users/{uid} {
+      // Son propre profil, ou l'admin (gestion des membres).
+      allow read: if isSelf(uid) || isAdmin();
+
+      // Création uniquement pour soi, et jamais avec le rôle admin.
+      allow create: if isSelf(uid)
+        && request.resource.data.get('role', 'user') == 'user';
+
+      // Mise à jour : le rôle existant ne peut pas changer côté client.
+      // (L'admin peut tout faire sur son propre profil, mais la promotion
+      // d'un membre se fait dans la console, pas via l'app.)
+      allow update: if isAdmin() && isSelf(uid)
+        || isSelf(uid) && request.resource.data.get('role', 'user') == resource.data.get('role', 'user');
+
+      allow delete: if false;
+
+      // --------------------------------------------------------------
+      // Données personnelles : pointages, salaires, congés, déplacements,
+      // documents (items) et réglages (config/settings).
+      // --------------------------------------------------------------
+      match /items/{itemId} {
+        allow read, write: if isSelf(uid);
+      }
+      match /config/{docId} {
+        allow read, write: if isSelf(uid);
+      }
+
+      // --------------------------------------------------------------
+      // Fichiers privés : fiches de paye, documents administratifs,
+      // fichiers chantier (+ leurs chunks, collections chunks_v{n} et
+      // ancienne collection 'chunks').
+      // STRICTEMENT personnel : ni les autres membres, ni l'admin.
+      // --------------------------------------------------------------
+      match /private_files/{itemId} {
+        allow read, write: if isSelf(uid);
+        match /{chunkColl}/{chunkId} {
+          allow read, write: if isSelf(uid);
+        }
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // Commun : plannings partagés — lecture membres, écriture admin.
+    // ------------------------------------------------------------------
+    match /shared_plannings/{planId} {
+      allow read: if signedIn();
+      allow create, update, delete: if isAdmin();
+      match /chunks/{chunkId} {
+        allow read: if signedIn();
+        allow create, update, delete: if isAdmin();
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // Commun : bible technique — lecture membres, écriture admin.
+    // ------------------------------------------------------------------
+    match /shared_docs/{docId} {
+      allow read: if signedIn();
+      allow create, update, delete: if isAdmin();
+      match /chunks/{chunkId} {
+        allow read: if signedIn();
+        allow create, update, delete: if isAdmin();
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // Codes d'invitation : invites/{code}
+    // - get unitaire autorisé sans compte : l'inscription doit pouvoir
+    //   vérifier un code AVANT de créer le compte (fonctionnement actuel
+    //   de l'app). Les codes sont aléatoires (6 caractères, ~1 milliard de
+    //   combinaisons) et à usage unique. La LISTE reste admin seulement :
+    //   personne ne peut énumérer les codes valides.
+    // - create/delete : admin seulement.
+    // - update : uniquement pour « consommer » son propre code pendant
+    //   l'inscription (passage used:false → used:true, à son nom, et
+    //   aucun autre champ modifiable).
+    // ------------------------------------------------------------------
+    match /invites/{code} {
+      allow get: if true;
+      allow list: if isAdmin();
+      allow create, delete: if isAdmin();
+      allow update: if signedIn()
+        && resource.data.get('used', false) == false
+        && request.resource.data.get('used', false) == true
+        && request.resource.data.get('usedBy', '') == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['used', 'usedBy', 'usedByEmail', 'usedAt']);
+    }
+
+    // Tout le reste est interdit.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
+
+// ============================================================================
+// OPTION STRICTE (§12.2 de l'analyse) — NON activée par défaut :
+// exiger en plus, pour items/config/private_files, qu'un code d'invitation
+// consommé au nom de l'utilisateur existe. À n'activer qu'après avoir
+// vérifié que CHAQUE membre actuel (anciens comptes inclus) a bien un
+// inviteCode consommé dans son profil, sinon ils seront verrouillés dehors.
+// Principe : ajouter dans les fonctions d'accès
+//   && exists(/databases/$(database)/documents/invites/$(get(/databases/
+//      $(database)/documents/users/$(uid)).data.get('inviteCode','')))
+//   && get(...invites...).data.get('usedBy','') == uid
+// L'admin (Maxime) doit dans tous les cas garder un accès de secours via la
+// console Firebase.
+// ============================================================================

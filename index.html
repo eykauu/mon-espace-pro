@@ -6,20 +6,23 @@
   <meta name="theme-color" content="#0a0d13">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <!-- §1.5 : CSP partielle via meta (pas d'en-têtes HTTP possibles sur GitHub Pages) -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://www.gstatic.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://*.googleapis.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://geo.api.gouv.fr https://api.emailjs.com; frame-src 'self' blob: data:; worker-src 'self' blob: https://cdnjs.cloudflare.com; object-src 'none'; base-uri 'self'">
   <title>MON ESPACE PRO</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%231d140e'/%3E%3Cg fill='none' stroke='%23f0be95' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='4' y='3' width='16' height='14' rx='3'/%3E%3Cpath d='M4 11h16M8 17l-2 4m10-4 2 4M8.5 14h.01M15.5 14h.01'/%3E%3C/g%3E%3C/svg%3E">
-  <link rel="stylesheet" href="css/style.css?v=20261221-0936">
+  <link rel="stylesheet" href="css/style.css?v=20261223-0715">
   <!-- Firebase -->
-  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js" defer></script>
-  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js" defer></script>
-  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js" defer></script>
+  <!-- §1.5 : SRI (integrity) sur les scripts CDN épinglés + §9.3 EmailJS épinglé en 4.4.1 -->
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js" integrity="sha384-AQ3POAMqIhwS81FrUH95ekxqBZHeP5tG2JfEL3+7GuTtfRLWnrRh32UxwzM+//A9" crossorigin="anonymous" defer></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js" integrity="sha384-TnlRYaR4JYz/lpaGuaiU61PjNberSA4vjLjtF+oRC/IkohkJqnWxw5EmDSOt1vA1" crossorigin="anonymous" defer></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js" integrity="sha384-qn4Jh88HhJA8dplNQyGjOh9OGI4izVhrfj/qIFgaKcdgOE06pXqIKGlsCILZcLAC" crossorigin="anonymous" defer></script>
   <!-- Lecteur PDF automatique (PDF.js) -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" defer></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" integrity="sha384-/1qUCSGwTur9vjf/z9lmu/eCUYbpOTgSjmpbMQZ1/CtX2v/WcAIKqRv+U1DUCG6e" crossorigin="anonymous" defer></script>
   <!-- Envoi d'e-mails direct (EmailJS) -->
-  <script src="https://cdn.jsdelivr.net/npm/@emailjs/browser@4/dist/email.min.js" defer></script>
-  <script src="js/db.js?v=20261223-0650" defer></script>
-  <script src="js/cities-fr.js" defer></script>
-  <script src="js/app.js?v=20261223-0650" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/@emailjs/browser@4.4.1/dist/email.min.js" integrity="sha384-SALc35EccAf6RzGw4iNsyj7kTPr33K7RoGzYu+7heZhT8s0GZouafRiCg1qy44AS" crossorigin="anonymous" defer></script>
+  <script src="js/db.js?v=20261223-0715" defer></script>
+  <script src="js/cities-fr.js?v=20261223-0715" defer></script>
+  <script src="js/app.js?v=20261223-0715" defer></script>
 </head>
 <body>
 
@@ -53,6 +56,7 @@
           </div>
           <p id="loginError" class="muted" style="color:var(--danger-txt);min-height:20px;margin:10px 0;"></p>
           <button type="submit" class="primary" style="width:100%;">Se connecter</button>
+          <button type="button" id="forgotPassBtn" class="btn" style="width:100%;margin-top:8px;">Mot de passe oublié</button>
         </form>
       </div>
 
@@ -1180,6 +1184,7 @@
               <div class="field"><label>Majoration de nuit (%)</label><input type="number" step="any" min="0" id="nightRate" value="50"></div>
               <div class="field"><label>Grand déplacement / jour (€)</label><input type="number" step="any" min="0" id="gdRate" value="84"></div>
               <div class="field"><label>Repas retour (€)</label><input type="number" step="any" min="0" id="mealRate" value="17"></div>
+              <div class="field"><label>Coefficient « net estimé » (part du brut, ex. 0,75)</label><input type="number" step="any" min="0" max="1" id="netCoef" value="0.75"></div>
             </div>
             <p id="settingsBasePreview" class="muted mt-12" style="margin-bottom:0;font-size:13.5px;"></p>
             <button type="button" id="saveSettings" class="primary mt-16">Enregistrer les réglages</button>
@@ -1211,6 +1216,15 @@
           </div>
 
           <div class="card">
+            <h3>État de synchronisation</h3>
+            <p id="syncStatusBox" class="muted" style="font-size:13.5px;">Contrôle au démarrage…</p>
+            <p class="muted" style="font-size:13.5px;">Cet appareil conserve une copie locale (cache) de tes fichiers pour les ouvrir vite et hors connexion : la référence reste le cloud. Tant qu'un fichier n'est pas confirmé « synchronisé », ne vide pas le cache du navigateur sur cet appareil.</p>
+            <div class="actions">
+              <button type="button" onclick="retryPrivateSync()">Vérifier / renvoyer les fichiers en attente</button>
+            </div>
+          </div>
+
+          <div class="card">
             <h3>Sauvegarde complète (export / import)</h3>
             <p class="muted" style="font-size:13.5px;">Copie de secours de tout le site : données, réglages, signature, documents et PDF. À garder en lieu sûr. Les documents privés sont ceux présents sur cet appareil.</p>
             <div class="actions">
@@ -1239,5 +1253,23 @@
     </div>
   </div>
 
+  <!-- §9.1 : filet si un script CDN (Firebase…) n'a pas chargé -->
+  <div id="bootError" class="hidden" style="position:fixed;inset:0;z-index:9999;background:#0a0d13;color:#f3e9dc;display:flex;align-items:center;justify-content:center;padding:24px;">
+    <div style="max-width:420px;text-align:center;">
+      <h2 style="margin:0 0 10px;">Le site n'a pas pu démarrer</h2>
+      <p class="muted">Une bibliothèque nécessaire n'a pas pu être chargée (connexion réseau ou service temporairement indisponible). Tes données sont intactes.</p>
+      <button type="button" class="primary" onclick="location.reload()">Réessayer</button>
+    </div>
+  </div>
+  <script>
+    window.addEventListener('load', function () {
+      setTimeout(function () {
+        if (!window.__MEP_FIREBASE_OK) {
+          var el = document.getElementById('bootError');
+          if (el) el.classList.remove('hidden');
+        }
+      }, 1500);
+    });
+  </script>
 </body>
 </html>
