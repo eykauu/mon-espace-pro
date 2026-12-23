@@ -2054,6 +2054,34 @@ footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: c
     text-align: left;
   }
 
+  /* Point 25 : formulaire agenda — même traitement que les autres
+     formulaires ci-dessus : les contrôles natifs date/heure (#agDate,
+     #agStart, #agEnd) passent en appearance:none pour respecter la
+     largeur de leur colonne (le champ « Début » se superposait au
+     champ voisin sur iPhone). Pseudo bridé comme les autres. */
+  #agendaForm input[type="date"], #agendaForm input[type="time"] {
+    -webkit-appearance: none;
+    appearance: none;
+  }
+  #agendaForm input[type="date"]::-webkit-date-and-time-value,
+  #agendaForm input[type="time"]::-webkit-date-and-time-value {
+    margin: 0;
+    min-width: 0;
+    text-align: left;
+  }
+
+  /* Point 23 : Bilan du mois (accueil, #calMonthSummary) — le montant
+     des déplacements en gras pêche (« 7 GD (…) + 2 repas (…) = … »)
+     tient sur UNE seule ligne : nowrap + police légèrement réduite
+     (13,5 → 12 px, ce seul segment) pour que même un mois chargé
+     (ex. 12 GD + 9 repas, total à 4 chiffres) tienne dans la carte
+     sans déborder. Mesuré à 390 px : cas capture 255,7 px, cas large
+     287,1 px, zone utile 298 px, scrollW doc = 390. */
+  #calMonthSummary .bilan-dep-amount {
+    white-space: nowrap;
+    font-size: 12px;
+  }
+
   /* Point 4 : Nouveau pointage — Date et Type en deux colonnes distinctes ;
      le 3e champ de la rangée (N° chantier) passe en pleine largeur dessous,
      au lieu d'être écrasé dans la grille 2 colonnes. */

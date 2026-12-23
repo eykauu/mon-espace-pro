@@ -2412,7 +2412,7 @@ function renderCalendar() {
       <b>Bilan ${esc(monthLabelFR(summaryYm))}</b>
       <p class="muted" style="margin:6px 0 0;font-size:13.5px;">
         Heures (bulletin ${esc(summaryYm)}) : <b style="color:var(--txt);">${mh.workedDays} j</b> (${hoursLabel(mh.workedHours)} · nuit : ${hoursLabel(mh.nightHours)}${mh.overtimeHours > 0 ? ' · H. supp. : ' + hoursLabel(mh.overtimeHours) : ''}${mh.absenceHours > 0 ? ' · retenues : ' + hoursLabel(mh.absenceHours) : ''}) ·
-        Déplacements (bulletin ${esc(payMonth)}) : <b style="color:var(--peach);">${ind.days} GD (${money(ind.gd)}) + ${ind.meals} repas (${money(ind.meal)}) = ${money(ind.total)}</b>
+        Déplacements (bulletin ${esc(payMonth)}) : <b class="bilan-dep-amount" style="color:var(--peach);">${ind.days} GD (${money(ind.gd)}) + ${ind.meals} repas (${money(ind.meal)}) = ${money(ind.total)}</b>
       </p>
     `;
   }
