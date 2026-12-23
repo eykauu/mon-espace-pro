@@ -5181,6 +5181,7 @@ function renderTravel() {
   if (!grid) return;
 
   const year = travelYear;
+  const todayIso = isoDate();
   const months = getYearMonthsWithIsoWeeks(year);
 
   grid.innerHTML = months.map((m) => {
@@ -5188,10 +5189,11 @@ function renderTravel() {
     const salInputVal = sal.hasValue ? String(sal.amount) : '';
     const weeksHtml = m.weeks.map((w) => {
       const st = resolveWeekState(w);
+      const isCurrentWeek = todayIso >= w.weekStart && todayIso <= w.weekEnd;
       const siteText = getCachedOrFallbackWeekSite(w.weekStart, w.weekEnd);
       const costVal = st.hasExplicitCost ? String(st.cost) : (st.cost > 0 ? String(st.cost) : '');
       return `
-        <div class="dep-week-row dep-status-${esc(st.status)}" data-dep-row="${esc(w.weekStart)}">
+        <div class="dep-week-row dep-status-${esc(st.status)}${isCurrentWeek ? ' dep-week-current' : ''}" data-dep-row="${esc(w.weekStart)}">
           <div class="dep-week-meta">
             <span class="dep-week-num">S${w.weekNum}</span>
             <span class="dep-week-site" data-dep-site="${esc(w.weekStart)}" title="${esc(siteText)}">${esc(siteText)}</span>

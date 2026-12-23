@@ -1595,8 +1595,9 @@ footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: c
   .newhero { padding: 20px 16px; border-radius: 18px; margin-bottom: 14px; }
   .newhero h1 { font-size: 26px; margin: 4px 0 6px; }
   .newhero p { font-size: 13.5px; }
-  .hero-actions { display: grid; grid-template-columns: 1fr; gap: 8px; margin-top: 14px; }
-  .hero-actions button { width: 100%; }
+  /* Point 17 (lot iPhone 2026-12-23) : les deux boutons d'accueil côte à côte. */
+  .hero-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 14px; }
+  .hero-actions button { width: 100%; font-size: 13px; padding: 10px 8px; }
 
   .overview-head { margin: 14px 0 12px; gap: 10px; }
   .week-nav { width: 100%; justify-content: space-between; }
@@ -1863,6 +1864,124 @@ footer { padding: 20px 28px 34px; color: #7c8899; font-size: 12px; text-align: c
   /* --- Paramètres, Compte & Dossiers --- */
   #saveSettings, #bugSubmitBtn, #savePassBtn { width: 100%; }
   .folder-box { padding: 12px; }
+
+  /* ===== LOT IPHONE 2026-12-23 (17 demandes de Maxime) ===== */
+
+  /* A. Correctif commun « champs côte à côte » (points 3, 7, 8, 10, 12, 13, 16) :
+     les rangées de formulaire passent en grille 2 colonnes à largeurs contenues
+     (minmax(0,1fr) + champs min-width:0), pour que les champs date/mois d'iOS
+     ne débordent plus sur la colonne voisine. */
+  #timeForm .row,
+  #planForm .row,
+  #leaveForm .row,
+  #siteForm .row,
+  #payImport .row,
+  #cpForm .row,
+  #cpPayForm .row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    align-items: end;
+  }
+  #timeForm .field, #planForm .field, #leaveForm .field, #siteForm .field,
+  #payImport .field, #cpForm .field, #cpPayForm .field { min-width: 0; }
+  #timeForm input, #timeForm select,
+  #planForm input, #planForm select,
+  #leaveForm input, #leaveForm select,
+  #siteForm input, #siteForm select,
+  #payImport input, #payImport select,
+  #cpForm input, #cpForm select,
+  #cpPayForm input, #cpPayForm select {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+  /* Champ fichier et bouton d'envoi en pleine largeur dans ces formulaires. */
+  #planForm .row > :nth-child(3),
+  #planForm .row > :nth-child(4),
+  #payImport .row > :nth-child(3),
+  #payImport .row > :nth-child(4),
+  #cpForm .row > button,
+  #cpPayForm .row > button {
+    grid-column: 1 / -1;
+    width: 100%;
+  }
+
+  /* Point 9 : Analyse de paie — le mois du bulletin en pleine largeur,
+     les deux boutons côte à côte en dessous (plus de superposition). */
+  #panel-compare .row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    align-items: end;
+  }
+  #panel-compare .row .field { grid-column: 1 / -1; min-width: 0; }
+  #panel-compare .row .field input { width: 100%; min-width: 0; max-width: 100%; }
+  #panel-compare .row > button { width: 100%; }
+
+  /* Point 4 : suivi prévisionnel — champ mois contenu dans la carte et centré. */
+  .field:has(> #salaryMonth) { align-items: center; }
+  #salaryMonth { width: 100%; min-width: 0; max-width: 100%; text-align: center; }
+  #salaryMonth::-webkit-date-and-time-value { margin: 0; text-align: center; }
+
+  /* C. Rangées de boutons sur UNE ligne (points 1 et 11) :
+     plannings partagés et bulletins de paie. */
+  #planPdfList .result,
+  #payList .result {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  #planPdfList .result .actions,
+  #payList .result .actions {
+    display: flex;
+    flex-wrap: nowrap;
+    gap: 6px;
+    width: 100%;
+  }
+  #planPdfList .result .actions button,
+  #payList .result .actions button {
+    flex: 1 1 0;
+    min-width: 0;
+    white-space: nowrap;
+    padding: 8px 5px;
+    font-size: 12px;
+  }
+
+  /* D. Point 2 : « Mon activité hebdomadaire » — 3 cartes sur une ligne. */
+  #home .grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  #home .stat-tile {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 11px 10px;
+    border-radius: 16px;
+  }
+  #home .stat-tile .bigicon { width: 32px; height: 32px; border-radius: 10px; }
+  #home .stat-tile .bigicon svg { width: 17px; height: 17px; }
+  #home .stat-tile b { font-size: 11px; line-height: 1.2; }
+  #home .stat-tile .stat-value { font-size: 17px; margin: 2px 0; }
+  #home .stat-tile small { font-size: 10.5px; line-height: 1.25; display: block; }
+
+  /* E. Point 14 : en-têtes de date des pointages toujours sur une ligne. */
+  .identity27 strong { white-space: nowrap; font-size: 13px; }
+
+  /* F. Point 5 : Déplacements — la semaine en cours en blanc
+     (la classe dep-week-current est posée par renderTravel dans app.js ;
+     la barre latérale colorée du statut reste visible via le box-shadow). */
+  .dep-week-row.dep-week-current {
+    background: #ffffff;
+    border-color: #ffffff;
+  }
+  .dep-week-row.dep-week-current .dep-week-num { color: #172334; }
+  .dep-week-row.dep-week-current .dep-week-site { color: #43536a; }
+  .dep-week-row.dep-week-current .dep-cost-unit { color: #43536a; }
+
+  /* G. Point 6 : Bibliothèque technique — « Documents publiés » avant
+     « Publication administrateur » (mobile uniquement, PC inchangé). */
+  #docs { display: flex; flex-direction: column; }
+  #docs > .card:has(#docList) { order: 4; }
+  #docAdminCard { order: 5; }
 }
 
 @media (max-width: 390px) {
